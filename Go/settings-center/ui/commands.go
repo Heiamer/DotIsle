@@ -75,6 +75,7 @@ func (a *App) ReportError(message string) {
 // command returns pipe and application failures to the main thread. An accepted
 // moduleApply must close this process so the updater can release its loaded DLLs.
 func (a *App) command(name string, value any) {
+	a.recordBreadcrumb("ipc", name, fmt.Sprintf("connected=%v", a.Connected), true)
 	if a.onCommand != nil {
 		a.onCommand(name, value)
 		return
@@ -132,9 +133,11 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 			message = stateString(reply, "操作未成功，请重试。", "error")
 		}
 		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REJECTED", message, name)
+		a.recordBreadcrumb("ipc", name, "rejected: "+message, false)
 		a.pushToast(fmt.Sprintf("操作失败：%s", message))
 		return false
 	}
+	a.recordBreadcrumb("ipc", name, "ok", true)
 	switch name {
 	case "identifyMonitors":
 		a.pushToast(stateString(reply, "已发送屏幕识别请求", "message"))

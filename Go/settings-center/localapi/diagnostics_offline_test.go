@@ -377,9 +377,9 @@ func TestOfflineDiagnosticsConcurrentZipExportIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("worker %d exported invalid zip %q: %v", i, p, err)
 		}
-		if len(zr.File) != 5 {
+		if len(zr.File) != 6 {
 			_ = zr.Close()
-			t.Fatalf("worker %d zip %q has %d files, want 5", i, p, len(zr.File))
+			t.Fatalf("worker %d zip %q has %d files, want 6", i, p, len(zr.File))
 		}
 		if err := zr.Close(); err != nil {
 			t.Fatalf("worker %d close zip %q: %v", i, p, err)

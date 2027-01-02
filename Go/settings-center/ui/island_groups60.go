@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,6 +37,7 @@ func (a *App) islandSection60() int {
 
 func (a *App) showIslandGroup60(base, sub int) {
 	a.islandBaseTab, a.islandAdvSubTab = base, sub
+	a.recordBreadcrumb("nav", fmt.Sprintf("灵动岛分栏(%d/%d)", base, sub), "", true)
 	// Search and the strip shortcut may be entered from a scrolled page.
 	ensureScroll(&a.Scroll[PageIsland60]).ScrollTo(0, 0)
 	a.navigate(PageIsland60)

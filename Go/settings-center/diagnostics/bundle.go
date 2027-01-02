@@ -126,6 +126,7 @@ type DiagnosticBundle struct {
 	ErrorRing         ErrorRingSnapshot  `json:"errorRing"`
 	LogSummary        []string           `json:"logSummary"`
 	CrashDumps        []CrashDumpInfo    `json:"crashDumps,omitempty"`
+	AIReport          *AIErrorReport     `json:"aiReport,omitempty"`
 }
 
 // BuildBundle assembles a fully redacted diagnostic bundle from backend state.
@@ -234,17 +235,28 @@ func ExportZIP(bundle DiagnosticBundle) ([]byte, error) {
 		"redacted":      bundle.Redacted,
 		"generatedAt":   bundle.GeneratedAt,
 		"metadata":      bundle.Metadata,
-		"files":         []string{"manifest.json", "diagnostics.json", "errors.json", "config-redacted.json", "logs-summary.txt"},
+		"files":         []string{"ERROR_REPORT_FOR_AI.md", "manifest.json", "diagnostics.json", "errors.json", "config-redacted.json", "logs-summary.txt"},
 	}, "", "  ")
 	if err != nil {
 		return nil, err
 	}
+
+	var aiRep AIErrorReport
+	if bundle.AIReport != nil {
+		aiRep = *bundle.AIReport
+	} else {
+		aiRep = BuildAIReport(AIReportInput{Bundle: bundle})
+	}
+	aiReportMD := []byte(FormatAIReportMarkdown(aiRep))
 
 	logBody := strings.Join(bundle.LogSummary, "\n")
 	if logBody != "" {
 		logBody += "\n"
 	}
 
+	if err := writeFile("ERROR_REPORT_FOR_AI.md", aiReportMD); err != nil {
+		return nil, err
+	}
 	if err := writeFile("manifest.json", manifestJSON); err != nil {
 		return nil, err
 	}

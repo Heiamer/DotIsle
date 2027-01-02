@@ -264,9 +264,9 @@ func TestWriteBundleToFileConcurrentUniqueAndValid(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open exported zip %q: %v", p, err)
 			}
-			if len(zr.File) != 5 {
+			if len(zr.File) != 6 {
 				_ = zr.Close()
-				t.Fatalf("exported zip %q has %d files, want 5", p, len(zr.File))
+				t.Fatalf("exported zip %q has %d files, want 6", p, len(zr.File))
 			}
 			if err := zr.Close(); err != nil {
 				t.Fatalf("close exported zip %q: %v", p, err)

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"weak"
 
+	"dotisle/settings/diagnostics"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,21 +13,24 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev          *ui.Signal[uint64]
-	pageSig      *ui.Signal[int]
-	springs      map[string]*appSpring
-	frameGen     uint64
-	segCounts    map[string]int
-	scrolls      map[string]*ui.ScrollState
-	scrollsReady bool
-	boolSigs     map[string]*ui.Signal[bool]
-	strSigs      map[string]*ui.Signal[string]
-	building     bool
-	hasTheme     bool
-	lastTheme    ui.Theme
-	ptrX         float32
-	ptrY         float32
-	ptrInside    bool
+	rev                 *ui.Signal[uint64]
+	pageSig             *ui.Signal[int]
+	springs             map[string]*appSpring
+	frameGen            uint64
+	segCounts           map[string]int
+	scrolls             map[string]*ui.ScrollState
+	scrollsReady        bool
+	boolSigs            map[string]*ui.Signal[bool]
+	strSigs             map[string]*ui.Signal[string]
+	building            bool
+	hasTheme            bool
+	lastTheme           ui.Theme
+	ptrX                float32
+	ptrY                float32
+	ptrInside           bool
+	feedbackReport      diagnostics.AIErrorReport
+	feedbackReportMD    string
+	feedbackReportReady bool
 }
 
 func (st *v1AppSignals) beginBuildFrame() {

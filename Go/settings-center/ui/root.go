@@ -77,6 +77,8 @@ type App struct {
 	ConnErrDetail       *diagnostics.ConnErrorInfo
 	ConnTracker         *diagnostics.ConnStatusTracker
 	ErrorRing           *diagnostics.ErrorRingBuffer
+	Breadcrumbs         *diagnostics.BreadcrumbRing
+	startedAt           time.Time
 	diagMu              sync.RWMutex
 	diagVersion         string
 	diagConfigSnap      map[string]any
@@ -408,6 +410,21 @@ func (a *App) ensureDiagnostics() {
 	if a.ErrorRing == nil {
 		a.ErrorRing = diagnostics.NewErrorRingBuffer(64)
 	}
+	if a.Breadcrumbs == nil {
+		a.Breadcrumbs = diagnostics.NewBreadcrumbRing(48)
+	}
+	if a.startedAt.IsZero() {
+		a.startedAt = time.Now()
+	}
+}
+
+// recordBreadcrumb 记录一条脱敏的交互/路由/IPC 轨迹，用于错误报告还原复现路径。
+func (a *App) recordBreadcrumb(kind, target, detail string, ok bool) {
+	if a == nil {
+		return
+	}
+	a.ensureDiagnostics()
+	a.Breadcrumbs.Push(kind, target, detail, ok, time.Now())
 }
 
 // RecordRuntimeError appends a structured error event into the control center's
@@ -415,6 +432,7 @@ func (a *App) ensureDiagnostics() {
 func (a *App) RecordRuntimeError(category diagnostics.ErrorCategory, code, message, ctx string) {
 	a.ensureDiagnostics()
 	a.ErrorRing.Push(category, code, message, ctx, "settings-center", time.Now())
+	a.Breadcrumbs.Push("error", code, fmt.Sprintf("%s: %s", ctx, message), false, time.Now())
 }
 
 // ConnErrorStatus returns a thread-safe snapshot of IPC connection health and
@@ -482,6 +500,9 @@ func diagnosticLogFiles(dataDir string) []string {
 		files = append(files, path)
 	}
 	add(asyncPanicLogPath(dataDir))
+	if tmp := strings.TrimSpace(os.Getenv("TEMP")); tmp != "" {
+		add(filepath.Join(tmp, "view-panic.txt"))
+	}
 	if dir := strings.TrimSpace(dataDir); dir != "" {
 		logsDir := filepath.Join(dir, "logs")
 		if entries, err := os.ReadDir(logsDir); err == nil {
@@ -644,11 +665,15 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 		}
 		a.diagMu.Unlock()
 	}
+	wasConnected := a.Connected
 	a.Connected = connected
 	a.mailOtpEnabled.Store(connected && a.extensionEnabled(PageMail60) && a.settings()["VerificationCodeEnabled"] != false && a.settings()["PauseNotifications"] != true && a.State["sessionLocked"] != true)
 	a.syncMailRuntime(connected)
 	a.ConnErr = connErr
 	if connected && connErr == "" {
+		if !wasConnected {
+			a.recordBreadcrumb("conn", "ipc-connected", "内核已连接", true)
+		}
 		a.ConnTracker.RecordConnected(now)
 		a.ConnErrDetail = nil
 	} else if connErr != "" || detail != nil {
@@ -661,6 +686,9 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 		recorded := a.ConnTracker.RecordFailure(info)
 		a.ConnErrDetail = &recorded
 		a.ErrorRing.Push(diagnostics.CategoryIPC, recorded.Code, recorded.Reason, recorded.Context, "island-pump", now)
+		if wasConnected || recorded.ConsecutiveFails == 1 {
+			a.recordBreadcrumb("conn", recorded.Code, recorded.Reason, false)
+		}
 	}
 	a.packetAt = now
 	if a.shouldRefreshForPacket(state, connected, connErr) {
@@ -862,6 +890,8 @@ func (a *App) navigate(page int) {
 	if page != a.Page {
 		a.retainDisabledPage60 = 0
 		a.dismissPageDialogs60()
+		title, _ := a.title60(page)
+		a.recordBreadcrumb("nav", title, fmt.Sprintf("page=%d", page), true)
 	}
 	if a.Page == PageSettings {
 		a.settingsPanel = settingsPanelState{}
@@ -1074,6 +1104,7 @@ func (a *App) mirrorSettingToPreferencesWithOptions(key string, value any, syncR
 //   - Offline (!a.Connected): Go may atomically persist settings.json only when it
 //     is not corrupt; State C errors are never masked by CoreDefaultsMap().
 func (a *App) pushNative(key string, value any) {
+	a.recordBreadcrumb("ipc", "update:"+key, fmt.Sprintf("connected=%v", a.Connected), true)
 	a.clearDisabledModuleForNativeKey(key, value)
 	payload := map[string]any{"key": key, "value": value}
 	if key == "Animation" {

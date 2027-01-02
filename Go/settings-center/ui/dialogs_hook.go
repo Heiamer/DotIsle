@@ -229,6 +229,10 @@ func (a *App) pushToast(msg string) {
 	now := time.Now()
 	a.toast = msg
 	a.toastAt = now
+	if strings.TrimSpace(msg) != "" {
+		ok := !strings.Contains(msg, "失败") && !strings.Contains(msg, "无法") && !strings.Contains(msg, "异常") && !strings.Contains(msg, "无效")
+		a.recordBreadcrumb("toast", msg, "", ok)
+	}
 	a.Refresh()
 	if msg != "" && a.Win != nil {
 		go func(at time.Time) {
