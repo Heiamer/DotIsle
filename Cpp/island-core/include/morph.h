@@ -1,8 +1,7 @@
 #pragma once
-// 1:1 复刻原版 Rust morph_transition.rs：
 // 灵动岛、顶部蓝条、Mini 岛与展开卡片四向切换的解析式二阶阻尼弹簧形变引擎。
 // 采用 8 个独立解析式弹簧轴（欠阻尼 / 临界阻尼 / 过阻尼统一解析求解），
-// 支持任意时刻无跳变打断（C¹ 位置与速度连续）与克制果冻微过冲回吸。
+// 支持任意时刻从当前位置接续，展开卡片时限制几何轴的继承速度以避免回弹。
 #include <algorithm>
 #include <cmath>
 
@@ -54,7 +53,7 @@ struct AnalyticSpringAxis {
         }
     }
 
-    void retarget(double target, double now, double w, double z) {
+    void retarget(double target, double now, double w, double z, bool monotonic = false) {
         auto [pos, v] = sample(now);
         from = pos;
         to = target;
@@ -62,15 +61,16 @@ struct AnalyticSpringAxis {
         start = now;
         omega = w;
         zeta = z;
+        if (monotonic) {
+            // 临界阻尼下，初速度与剩余位移同向且不超过 ω 倍剩余距离，才能单调到达目标。
+            const double limit = omega * (to - from);
+            vel = std::clamp(vel, std::min(0., limit), std::max(0., limit));
+        }
     }
 
-    void updateTarget(double target, double now) {
+    void updateTarget(double target, double now, bool monotonic = false) {
         if (std::abs(to - target) < 1e-6) return;
-        auto [pos, v] = sample(now);
-        from = pos;
-        to = target;
-        vel = v;
-        start = now;
+        retarget(target, now, omega, zeta, monotonic);
     }
 
     void snap(double value, double now) {
@@ -152,14 +152,20 @@ public:
         struct Param { double w, z; };
         Param pCx, pY, pW, pH, pRad, pStrip, pMini, pCard;
 
+        const bool openingCard = toMode == MorphMode::Card;
         if (toMode == MorphMode::Strip) {
             // 1. 灵动岛 / Mini 岛 / 大卡片 -> 蓝条：沉稳流畅凝聚成顶部状态条
             pCx = {15.5, 0.94}; pY = {15.5, 0.92}; pW = {14.5, 0.88}; pH = {13.5, 0.86};
             pRad = {15.0, 0.95}; pStrip = {14.0, 1.00}; pMini = {18.0, 1.00}; pCard = {18.0, 1.00};
-        } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Card) {
-            // 2. 蓝条 -> 大卡片：一气呵成直接展开为大卡片
-            pCx = {16.0, 0.92}; pY = {16.0, 0.90}; pW = {14.5, 0.82}; pH = {16.0, 0.82};
-            pRad = {15.5, 0.92}; pStrip = {24.0, 1.00}; pMini = {20.0, 1.00}; pCard = {16.0, 0.94};
+        } else if (openingCard) {
+            // 2. 展开卡片：几何轴临界阻尼，按原曲线到达 90% 行程的时间匹配角频率。
+            if (fromMode == MorphMode::Strip) {
+                pCx = {17.8, 1.00}; pY = {18.3, 1.00}; pW = {18.4, 1.00}; pH = {20.4, 1.00};
+                pRad = {17.2, 1.00}; pStrip = {24.0, 1.00}; pMini = {20.0, 1.00}; pCard = {16.0, 0.94};
+            } else {
+                pCx = {18.3, 1.00}; pY = {18.8, 1.00}; pW = {20.4, 1.00}; pH = {22.7, 1.00};
+                pRad = {17.8, 1.00}; pStrip = {20.0, 1.00}; pMini = {16.5, 1.00}; pCard = {15.0, 0.96};
+            }
         } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Normal) {
             // 3. 蓝条 -> 灵动岛：高度领先弹起，宽度带轻量果冻微过冲回吸
             pCx = {16.5, 0.92}; pY = {16.5, 0.90}; pW = {15.0, 0.78}; pH = {17.5, 0.80};
@@ -169,16 +175,16 @@ public:
             pCx = {15.5, 0.94}; pY = {15.5, 0.92}; pW = {14.5, 0.86}; pH = {15.0, 0.85};
             pRad = {15.5, 0.95}; pStrip = {20.0, 1.00}; pMini = {14.0, 1.00}; pCard = {20.0, 1.00};
         } else {
-            // 5. Mini -> Normal / Normal -> Card 等其余路径
+            // 5. Mini 岛 / 大卡片 -> 灵动岛等其余路径
             pCx = {16.5, 0.92}; pY = {16.5, 0.90}; pW = {15.2, 0.78}; pH = {17.2, 0.79};
             pRad = {16.0, 0.92}; pStrip = {20.0, 1.00}; pMini = {16.5, 1.00}; pCard = {15.0, 0.96};
         }
 
-        cx.retarget(toRect.x + toRect.w * 0.5, now, pCx.w * k, pCx.z);
-        y.retarget(toRect.y, now, pY.w * k, pY.z);
-        w.retarget(toRect.w, now, pW.w * k, pW.z);
-        h.retarget(toRect.h, now, pH.w * k, pH.z);
-        radius.retarget(toRadius, now, pRad.w * k, pRad.z);
+        cx.retarget(toRect.x + toRect.w * 0.5, now, pCx.w * k, pCx.z, openingCard);
+        y.retarget(toRect.y, now, pY.w * k, pY.z, openingCard);
+        w.retarget(toRect.w, now, pW.w * k, pW.z, openingCard);
+        h.retarget(toRect.h, now, pH.w * k, pH.z, openingCard);
+        radius.retarget(toRadius, now, pRad.w * k, pRad.z, openingCard);
         stripMix.retarget(toStrip, now, pStrip.w * k, pStrip.z);
         miniMix.retarget(toMini, now, pMini.w * k, pMini.z);
         cardMix.retarget(toCard, now, pCard.w * k, pCard.z);
@@ -186,11 +192,12 @@ public:
 
     void updateTarget(MorphRect toRect, double toRadius, double now) {
         if (!isActive) return;
-        cx.updateTarget(toRect.x + toRect.w * 0.5, now);
-        y.updateTarget(toRect.y, now);
-        w.updateTarget(toRect.w, now);
-        h.updateTarget(toRect.h, now);
-        radius.updateTarget(toRadius, now);
+        const bool openingCard = curMode == MorphMode::Card;
+        cx.updateTarget(toRect.x + toRect.w * 0.5, now, openingCard);
+        y.updateTarget(toRect.y, now, openingCard);
+        w.updateTarget(toRect.w, now, openingCard);
+        h.updateTarget(toRect.h, now, openingCard);
+        radius.updateTarget(toRadius, now, openingCard);
     }
 
     void cancel() { isActive = false; }

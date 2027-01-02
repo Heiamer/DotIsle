@@ -11,6 +11,7 @@
 #include "netease_cover_async.h"
 #include "netease_native.h"
 #include "netease_window.h"
+#include "kugou_native.h"
 #include "sources.h"
 #include <winhttp.h>
 #include "handles.h"
@@ -404,6 +405,27 @@ struct Backend {
         .absentBaseMs = 1000,
         .absentMaxMs = 10000,
     }};
+    std::optional<KuGouTarget> kugouTarget;
+    std::wstring kugouTitle, kugouArtist;
+    double kugouPosition = 0.0, kugouDuration = 0.0;
+    std::optional<bool> kugouPlaying;
+    ULONGLONG kugouCapturedMs = 0;
+    media_polling::ProbeBackoff kugouProbeBackoff{{
+        .activeIntervalMs = 120,
+        .pausedIntervalMs = 600,
+        .failBaseMs = 500,
+        .failMaxMs = 5000,
+        .absentBaseMs = 1000,
+        .absentMaxMs = 10000,
+    }};
+    media_polling::ProbeBackoff fallbackKugouProbeBackoff{{
+        .activeIntervalMs = 250,
+        .pausedIntervalMs = 1000,
+        .failBaseMs = 500,
+        .failMaxMs = 5000,
+        .absentBaseMs = 1000,
+        .absentMaxMs = 10000,
+    }};
     std::wstring qqSongId;
     DWORD cdpPid = 0;
     std::wstring cdpSongId;
@@ -601,6 +623,14 @@ struct Backend {
         nativeCapturedMs = 0;
         nativeProbeBackoff.reset();
         fallbackNativeProbeBackoff.reset();
+        kugouTitle.clear();
+        kugouArtist.clear();
+        kugouDuration = 0.0;
+        kugouPosition = 0.0;
+        kugouPlaying.reset();
+        kugouCapturedMs = 0;
+        kugouProbeBackoff.reset();
+        fallbackKugouProbeBackoff.reset();
         cdpSongId.clear();
         cdpTitle.clear();
         cdpArtist.clear();
@@ -663,6 +693,14 @@ struct Backend {
         nativeCapturedMs = 0;
         nativeProbeBackoff.reset();
         fallbackNativeProbeBackoff.reset();
+        kugouTitle.clear();
+        kugouArtist.clear();
+        kugouDuration = 0.0;
+        kugouPosition = 0.0;
+        kugouPlaying.reset();
+        kugouCapturedMs = 0;
+        kugouProbeBackoff.reset();
+        fallbackKugouProbeBackoff.reset();
         qqSongId.clear();
         cdpSongId.clear();
         cdpCanSeek = false;
@@ -1133,8 +1171,83 @@ struct Backend {
             }
         }
 
-        // 当 GSMTC 与原生/CDP/QQ 管道均未提供有效时间轴时，使用在线元数据/歌词末行补齐总时长并用本地时钟推进进度
-        if (!hasGsmtcTimeline && !usedNeteaseTimeline && !usedQqTimeline) {
+        // 酷狗音乐在 SMTC 未上报时间轴时，通过只读进程内存补齐实时进度与时长
+        bool isKuGou = !sample.source.empty() && (
+            sample.source.find(L"KuGou") != std::wstring::npos ||
+            sample.source.find(L"kugou") != std::wstring::npos ||
+            sample.source.find(L"KUGOU") != std::wstring::npos);
+        bool usedKuGouTimeline = false;
+        if (isKuGou && !hasGsmtcTimeline && !testMode && pinned.empty()) {
+            ULONGLONG tick = GetTickCount64();
+            if (kugouProbeBackoff.shouldProbe(tick, force)) {
+                auto titleMatches = [&](const std::wstring& memTitle) -> bool {
+                    if (memTitle.empty() || sample.title.empty()) return true;
+                    return _wcsicmp(memTitle.c_str(), sample.title.c_str()) == 0;
+                };
+                bool readOk = false;
+                bool processPresent = false;
+                auto acceptKuGou = [&](const KuGouNativeSample& ks) -> bool {
+                    if (!titleMatches(ks.title)) return false;
+                    kugouTitle = ks.title;
+                    kugouArtist = ks.artist;
+                    kugouPosition = ks.position;
+                    kugouDuration = ks.duration;
+                    kugouPlaying = ks.playing;
+                    kugouCapturedMs = ks.capturedMs;
+                    return true;
+                };
+                if (kugouTarget) {
+                    if (auto ks = KuGouNative::read(*kugouTarget)) {
+                        processPresent = true;
+                        readOk = acceptKuGou(*ks);
+                    } else if (isProcessAlive(kugouTarget->pid)) {
+                        processPresent = true;
+                    }
+                }
+                if (!readOk) {
+                    auto players = KuGouNative::findPlayers();
+                    if (!players.empty()) processPresent = true;
+                    for (const auto& t : players) {
+                        if (auto ks = KuGouNative::read(t)) {
+                            kugouTarget = t;
+                            if (acceptKuGou(*ks)) {
+                                readOk = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!readOk) {
+                        if (!players.empty()) kugouTarget = players.front();
+                        else kugouTarget.reset();
+                    }
+                }
+                const ULONGLONG postTick = GetTickCount64();
+                if (readOk) {
+                    const bool kgPlay = kugouPlaying.value_or(playing);
+                    kugouProbeBackoff.record(
+                        kgPlay ? media_polling::ProbeOutcome::SuccessPlaying
+                               : media_polling::ProbeOutcome::SuccessPaused,
+                        postTick);
+                } else if (processPresent && (now - trackSwitchedAt < 1500ms)) {
+                    kugouProbeBackoff.record(media_polling::ProbeOutcome::Settling, postTick);
+                } else if (processPresent) {
+                    kugouProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, postTick);
+                } else {
+                    kugouProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, postTick);
+                }
+            }
+            tick = GetTickCount64();
+            if (kugouDuration > 0.0 && tick >= kugouCapturedMs && tick - kugouCapturedMs < 2000) {
+                usedKuGouTimeline = true;
+                sample.duration = kugouDuration;
+                if (kugouPlaying.has_value()) playing = *kugouPlaying;
+                double extra = playing ? (tick - kugouCapturedMs) / 1000.0 * rate : 0.0;
+                sample.position = std::clamp(kugouPosition + extra, 0.0, kugouDuration);
+            }
+        }
+
+        // 当 GSMTC 与原生/CDP/QQ/酷狗通道均未提供有效时间轴时，使用在线元数据/歌词末行补齐总时长并用本地时钟推进进度
+        if (!hasGsmtcTimeline && !usedNeteaseTimeline && !usedQqTimeline && !usedKuGouTimeline) {
             double fallbackDur = enrichedDuration > 0.0 ? enrichedDuration : lyrics.estimatedDuration();
             sample.duration = fallbackDur;
             if (!synthActive) {
@@ -1519,6 +1632,93 @@ struct Backend {
             }
         }
 
+        // 3.5 探测酷狗音乐只读进程内存时间轴（无 GSMTC 降级补齐实时进度）
+        const bool allowKuGou = !testMode && (!policy || policy->allows(L"KuGou.exe", pinned));
+        if (allowKuGou) {
+            if (fallbackKugouProbeBackoff.shouldProbe(nowTick, force)) {
+                bool readOk = false;
+                bool processPresent = false;
+                if (kugouTarget) {
+                    if (auto ks = KuGouNative::read(*kugouTarget)) {
+                        processPresent = true;
+                        kugouTitle = ks->title;
+                        kugouArtist = ks->artist;
+                        kugouPosition = ks->position;
+                        kugouDuration = ks->duration;
+                        kugouPlaying = ks->playing;
+                        kugouCapturedMs = ks->capturedMs;
+                        readOk = true;
+                    } else if (isProcessAlive(kugouTarget->pid)) {
+                        processPresent = true;
+                    }
+                }
+                if (!readOk) {
+                    auto players = KuGouNative::findPlayers();
+                    if (!players.empty()) processPresent = true;
+                    for (const auto& t : players) {
+                        if (auto ks = KuGouNative::read(t)) {
+                            kugouTarget = t;
+                            kugouTitle = ks->title;
+                            kugouArtist = ks->artist;
+                            kugouPosition = ks->position;
+                            kugouDuration = ks->duration;
+                            kugouPlaying = ks->playing;
+                            kugouCapturedMs = ks->capturedMs;
+                            readOk = true;
+                            break;
+                        }
+                    }
+                    if (!readOk) {
+                        if (!players.empty()) kugouTarget = players.front();
+                        else kugouTarget.reset();
+                    }
+                }
+                const ULONGLONG postFbKgTick = GetTickCount64();
+                if (readOk) {
+                    fallbackKugouProbeBackoff.record(
+                        kugouPlaying.value_or(true) ? media_polling::ProbeOutcome::SuccessPlaying
+                                                    : media_polling::ProbeOutcome::SuccessPaused,
+                        postFbKgTick);
+                } else if (processPresent) {
+                    fallbackKugouProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, postFbKgTick);
+                } else {
+                    fallbackKugouProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, postFbKgTick);
+                }
+            }
+            const ULONGLONG postKgTick = GetTickCount64();
+            if (kugouTarget && !kugouTitle.empty() && !isIdleWindowTitle(kugouTitle) && kugouDuration > 0.0 &&
+                postKgTick >= kugouCapturedMs && postKgTick - kugouCapturedMs < 2000) {
+                const bool kgPlaying = kugouPlaying.has_value()
+                    ? *kugouPlaying
+                    : isProcessPlayingAudio(kugouTarget->pid, L"kugou.exe");
+                const double elapsed = kgPlaying ? (postKgTick - kugouCapturedMs) / 1000.0 : 0.0;
+                auto resolved = resolveFallbackPlayback({
+                    .channel = FallbackChannel::qqTransport,
+                    .reportedPlaying = kgPlaying,
+                    .wasapiAudioActive = kgPlaying,
+                    .hasRealTimeline = true,
+                    .position = std::clamp(kugouPosition + elapsed, 0.0, kugouDuration),
+                    .duration = kugouDuration,
+                    .cdpControlReady = false,
+                    .neteaseUiaAvailable = false,
+                });
+                offers.push_back(FallbackOffer{
+                    .channel = FallbackChannel::windowTitle,
+                    .priority = 3,
+                    .source = L"KuGou.exe",
+                    .title = kugouTitle,
+                    .artist = kugouArtist,
+                    .album = L"",
+                    .backendName = L"KuGou Native",
+                    .songId = {},
+                    .coverUrl = {},
+                    .qqLyric = {},
+                    .hwnd = findProcessMainWindowByExe(L"kugou.exe"),
+                    .resolved = resolved,
+                });
+            }
+        }
+
         // 4. 探测常见桌面播放器窗口标题降级 + WASAPI 真实音频活跃判定（含 1200ms 静音防抖，严禁伪造 playing=true 与进度）
         if (!testMode) {
             auto candidates = enumerateDesktopPlayers(policy.get(), pinned);
@@ -1689,6 +1889,14 @@ struct Backend {
         nativeCapturedMs = cdpCapturedMs = 0;
         nativeProbeBackoff.reset();
         fallbackNativeProbeBackoff.reset();
+        kugouTitle.clear();
+        kugouArtist.clear();
+        kugouDuration = 0.0;
+        kugouPosition = 0.0;
+        kugouPlaying.reset();
+        kugouCapturedMs = 0;
+        kugouProbeBackoff.reset();
+        fallbackKugouProbeBackoff.reset();
         cdpProbeBackoff.reset();
         fallbackCdpProbeBackoff.reset();
         wholeSecWindow.reset();

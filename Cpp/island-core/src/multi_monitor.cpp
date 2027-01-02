@@ -806,6 +806,13 @@ void SecondaryHostManager::clearAll() {
     impl_->cachedActiveMonId.clear();
 }
 
+void SecondaryHostManager::fadeLastFrames(float opacity) {
+    if (!impl_) return;
+    for (auto& [id, inst] : impl_->instances) {
+        if (inst && inst->visible && !inst->renderer.fadeLastFrame(opacity)) inst->destroy();
+    }
+}
+
 void SecondaryHostManager::invalidateTopology() {
     if (!impl_) return;
     for (auto& [id, inst] : impl_->instances) {
@@ -1039,6 +1046,16 @@ void SecondaryHostManager::sync(
     for (const auto& plan : plans) {
         auto& slot = impl_->instances[plan.monitor.id];
         Frame secondaryFrame = baseFrame;
+        secondaryFrame.workbenchOpen = secondaryFrame.workbenchPinned = secondaryFrame.workbenchEditing = false;
+        secondaryFrame.workbenchPending = secondaryFrame.workbenchPreviewed = secondaryFrame.workbenchCaretVisible = false;
+        secondaryFrame.workbenchEntry = {};
+        secondaryFrame.workbenchDraft.clear();
+        secondaryFrame.workbenchMessage.clear();
+        secondaryFrame.workbenchActionMessage.clear();
+        secondaryFrame.workbenchSelectionStart = secondaryFrame.workbenchSelectionEnd = 0;
+        secondaryFrame.workbenchView = {};
+        secondaryFrame.workbenchPreviousPage = WorkbenchPage::home;
+        secondaryFrame.workbenchPageMix = 1.f;
         secondaryFrame.taskbar = false;
         secondaryFrame.sideDock = false;
         secondaryFrame.hiddenStrip = false;

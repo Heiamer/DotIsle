@@ -153,6 +153,7 @@ public:
     void dismissIdentifyOverlays();
 
     void clearAll();
+    void fadeLastFrames(float opacity);
     void invalidateTopology();
     void markFullscreenDirty();
     bool isFullscreenDirty() const;

@@ -1,4 +1,5 @@
 #include "model.h"
+#include "workbench_audio_win32.h"
 #include "dotisle_version.h"
 #include "utf8_util.h"
 #include "ai_quota_catalog.h"
@@ -1337,6 +1338,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
 }
 
 Model::~Model() {
+    clearWorkbench();
     stopAsyncWorkers();
     terminateOwnedProcesses();
 }
@@ -1398,18 +1400,21 @@ void Model::terminateOwnedProcesses() {
 
 void Model::startAsyncWorkers() {
     auto delayMs = testTelemetryDelayMs;
+    const auto waitTestDelay = [delayMs](const std::atomic<bool>& cancelled) {
+        const auto deadline = std::chrono::steady_clock::now()+std::chrono::milliseconds(static_cast<int64_t>(delayMs));
+        while (std::chrono::steady_clock::now()<deadline) {
+            if (cancelled.load(std::memory_order_acquire)) return false;
+            Sleep(5);
+        }
+        return !cancelled.load(std::memory_order_acquire);
+    };
     auto sampler = std::make_shared<SystemMetrics>();
     auto metricsComInit = std::make_shared<bool>(false);
     metricsWorker.start(
-        [sampler, delayMs](const async_telemetry::MetricsSampleRequest& req,
+        [sampler, waitTestDelay](const async_telemetry::MetricsSampleRequest& req,
                            const std::atomic<bool>& cancelled,
                            async_telemetry::SystemMetricsSnapshot& out) -> bool {
-            if (delayMs > 0) {
-                for (uint64_t waited = 0; waited < delayMs; waited += 5) {
-                    if (cancelled.load(std::memory_order_acquire)) return false;
-                    Sleep(5);
-                }
-            }
+            if (!waitTestDelay(cancelled)) return false;
             if (cancelled.load(std::memory_order_acquire)) return false;
             sampler->sample(req.nowMs, req.collectGpu, req.collectNet, req.collectDisk, req.collectMic);
             if (cancelled.load(std::memory_order_acquire)) return false;
@@ -1441,15 +1446,10 @@ void Model::startAsyncWorkers() {
         });
 
     batteryWorker.start(
-        [delayMs](const async_telemetry::BatterySampleRequest&,
+        [waitTestDelay](const async_telemetry::BatterySampleRequest&,
                   const std::atomic<bool>& cancelled,
                   std::vector<WirelessBattery>& out) -> bool {
-            if (delayMs > 0) {
-                for (uint64_t waited = 0; waited < delayMs; waited += 5) {
-                    if (cancelled.load(std::memory_order_acquire)) return false;
-                    Sleep(5);
-                }
-            }
+            if (!waitTestDelay(cancelled)) return false;
             if (cancelled.load(std::memory_order_acquire)) return false;
             out = queryWirelessBatteries();
             return !cancelled.load(std::memory_order_acquire);
@@ -1493,6 +1493,7 @@ void Model::startAsyncWorkers() {
 }
 
 void Model::stopAsyncWorkers() {
+    setWorkbenchVisible(false);
     coverWorker.stop();
     batteryWorker.stop();
     metricsWorker.stop();
@@ -1550,6 +1551,16 @@ void Model::refreshEnvironmentCache(ULONGLONG now) {
 
 bool Model::drainAsyncResults() {
     bool changed = false;
+    if (auto latest = workbenchWorker.takeLatest(); latest && workbenchVisible && workbenchEnabled()) {
+        workbenchReadings = std::move(latest->value);
+        if (!workbenchReadings.error.empty()) {
+            auto reply = std::make_shared<Settings::QuickReply>();
+            reply->message = workbenchReadings.error;
+            server.workbenchActionReply.store(reply);
+            PostMessageW(window,Settings::workbenchReady,1,0);
+        }
+        changed = true;
+    }
     if (auto latest = metricsWorker.takeLatest()) {
         const auto& next = latest->value;
         const bool visualDelta =
@@ -1566,6 +1577,16 @@ bool Model::drainAsyncResults() {
             std::abs(next.diskReadKbps - metrics.diskReadKbps) > 0.2 ||
             std::abs(next.diskWriteKbps - metrics.diskWriteKbps) > 0.2;
         metrics = next;
+        if (workbenchVisible && next.cpuPercent>=0) {
+            workbenchCpuHistory.push_back(next.cpuPercent);
+            if (workbenchCpuHistory.size()>20) workbenchCpuHistory.erase(workbenchCpuHistory.begin());
+            changed=true;
+        }
+        if (workbenchVisible && next.memPercent>=0) {
+            workbenchMemHistory.push_back(next.memPercent);
+            if (workbenchMemHistory.size()>20) workbenchMemHistory.erase(workbenchMemHistory.begin());
+            changed=true;
+        }
         if (next.volumeSampled) {
             desktopVolume.level = next.volumeLevel;
             desktopVolume.muted = next.volumeMuted;
@@ -1653,6 +1674,10 @@ Object Model::perfDiagnostics() const {
     out.SetNamedValue(L"batteryCompletedSamples", num(static_cast<double>(batteryWorker.completedCount())));
     out.SetNamedValue(L"coverAsyncWrites", num(static_cast<double>(coverWorker.submittedCount())));
     out.SetNamedValue(L"coverCompletedWrites", num(static_cast<double>(coverWorker.completedCount())));
+    out.SetNamedValue(L"workbenchVisible",flag(workbenchVisible));
+    out.SetNamedValue(L"workbenchSamplerRunning",flag(workbenchWorker.isRunning()));
+    out.SetNamedValue(L"workbenchSamplesRequested",num(static_cast<double>(workbenchWorker.submittedCount())));
+    out.SetNamedValue(L"workbenchSamplesCompleted",num(static_cast<double>(workbenchWorker.completedCount())));
     return out;
 }
 
@@ -2746,6 +2771,232 @@ static void applyLyricEffects(Activity& next, const Object& config) {
         transition==L"Comet" ? Transition::Comet : Transition::Slide;
 }
 
+void Model::setWorkbenchVisible(bool visible) {
+    visible = visible && workbenchEnabled() && enabled && !server.manual && !server.locked && !server.fullscreenSuppressed;
+    if (workbenchVisible==visible) return;
+    workbenchVisible = visible;
+    nextWorkbenchSample = 0;
+    if (!visible) {
+        workbenchWorker.stop();
+        workbenchReadings = {};
+        workbenchCpuHistory.clear();
+        workbenchMemHistory.clear();
+        return;
+    }
+    auto initialized = std::make_shared<bool>(false);
+    const bool fixture = testPipe();
+    const bool readAudio=!fixture || environment(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO")==L"1";
+    workbenchWorker.start([readAudio](const workbench_audio::Request& request,const std::atomic<bool>& cancelled,workbench_audio::Snapshot& result) {
+        if (cancelled.load()) return false;
+        if (readAudio) workbench_audio::sample(request,cancelled,result);
+        return !cancelled.load();
+    },workbench_audio::coalesce,[initialized] { *initialized=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)); },
+    [initialized] { if (*initialized) CoUninitialize(); });
+    requestWorkbenchSample(GetTickCount64());
+}
+
+void Model::requestWorkbenchSample(ULONGLONG now) {
+    if (!workbenchVisible || now<nextWorkbenchSample) return;
+    nextWorkbenchSample = now+1000;
+    workbench_audio::Request request;
+    request.nowMs = now;
+    request.hideSessionNames=testPipe();
+    workbenchWorker.request(std::move(request));
+}
+
+bool Model::workbenchEnabled() const {
+    if (!config.GetNamedBoolean(L"IslandKeepVisibleEnabled")) return false;
+    const auto options = config.TryLookup(L"persistent");
+    return !options || options.ValueType()!=JsonValueType::Object ||
+        persistent::parseMode(field(options.GetObject(),L"mode",L"always_on"))!=persistent::Mode::ActiveOnly;
+}
+
+void Model::clearWorkbench() {
+    setWorkbenchVisible(false);
+    if (!workbenchActive) return;
+    workbenchActive = false;
+    workbenchClosedRequest = workbenchRequest;
+    server.workbenchReply.store(nullptr);
+    server.workbenchActionReply.store(nullptr);
+    tasks.clearWorkbenchQuick();
+    workbenchToken.clear();
+    workbenchTimerId.clear();
+    workbenchMeetingId.clear();
+    workbenchMeetingAt = 0;
+    workbenchSubmissions.clear();
+    workbenchSnoozes.clear();
+}
+
+void Model::workbenchInput(const Settings::Input& event) {
+    if (event.command==L"workbenchVisible") {
+        setWorkbenchVisible(event.revision==1.);
+        publish(false);
+        return;
+    }
+    const bool submission = event.command==L"workbenchParse" || event.command==L"workbenchSave" || event.command==L"workbenchAdd";
+    auto reply = std::make_shared<Settings::QuickReply>();
+    if (submission) {
+        require(std::isfinite(event.revision) && event.revision>=1 && event.revision<=UINT_MAX &&
+                std::floor(event.revision)==event.revision,L"工作台请求标识无效");
+        reply->request = static_cast<unsigned>(event.revision);
+        if (reply->request<workbenchRequest || reply->request<=workbenchClosedRequest) return;
+        workbenchRequest = reply->request;
+    }
+    if (!workbenchEnabled()) {
+        workbenchClosedRequest = std::max(workbenchClosedRequest,workbenchRequest);
+        clearWorkbench();
+        return;
+    }
+    workbenchActive = true;
+    try {
+        require(fullscreen::allowQuickOpen({enabled,server.manual.load(),server.locked.load(),server.fullscreenSuppressed.load()}),L"当前无法操作工作台");
+        Object value, response;
+        if (submission) {
+            require(config.GetNamedBoolean(L"TodoIslandEnabled"),L"待办已关闭");
+            for (const auto& previous : workbenchSubmissions) {
+                if (previous.reply->request!=reply->request) continue;
+                require(previous.command==event.command && previous.input==event.id,L"请求内容已变化，请重新提交");
+                server.workbenchReply.store(previous.reply);
+                PostMessageW(window,Settings::workbenchReady,0,0);
+                return;
+            }
+            if (event.command==L"workbenchParse") {
+                tasks.clearWorkbenchQuick();
+                workbenchToken.clear();
+                tasks.refresh();
+                value.SetNamedValue(L"text",str(event.id));
+                tasks.quick(L"quickReminderPreview",value,response,true);
+                workbenchToken = field(response,L"previewToken");
+                reply->token = workbenchToken;
+                reply->message = field(response,L"message")+L" · "+field(response,L"title");
+            } else if (event.command==L"workbenchSave") {
+                require(!workbenchToken.empty() && event.id==workbenchToken,L"预览已变化，请重新解析");
+                tasks.refresh();
+                value.SetNamedValue(L"previewToken",str(event.id));
+                value.SetNamedValue(L"clientRequestId",str(event.id));
+                tasks.quick(L"quickReminderCommit",value,response,true);
+                preferred = field(response,L"id");
+                nextReminder = 0;
+                publish(false);
+                SetEvent(server.wake.value);
+                reply->saved = true;
+                reply->message = L"已创建提醒";
+                workbenchToken.clear();
+            } else {
+                tasks.refresh();
+                value.SetNamedValue(L"title",str(clean(event.id,120,true)));
+                dispatch(L"todoSave",value,response);
+                reply->saved = true;
+                reply->message = L"已添加待办";
+            }
+            workbenchSubmissions.push_back({event.command,event.id,reply});
+            if (workbenchSubmissions.size()>32) workbenchSubmissions.pop_front();
+        } else if (event.command==L"workbenchAudio") {
+            require(workbenchVisible && !testPipe(),L"当前无法调整工作台音量");
+            require(std::isfinite(event.revision) && event.revision>=0 && event.revision<=100,L"音量应为0到100");
+            const auto row = std::ranges::find(workbenchReadings.rows,event.id,&WorkbenchAudioRow::actionId);
+            require(row!=workbenchReadings.rows.end() && !workbenchReadings.endpointId.empty(),L"音频会话已变化，请刷新");
+            workbench_audio::Request request;
+            request.nowMs = GetTickCount64();
+            request.endpointId = workbenchReadings.endpointId;
+            request.edits.push_back({event.id,static_cast<int>(std::lround(event.revision))});
+            require(workbenchWorker.request(std::move(request)),L"音频服务已停止");
+            return;
+        } else if (event.command==L"workbenchFocus" || event.command==L"workbenchRest") {
+            const bool rest = event.command==L"workbenchRest";
+            require(!rest || event.id.empty(),L"休息计时不关联待办");
+            const double requested = event.revision==0 ? (rest?5.:25.) : event.revision;
+            require(std::isfinite(requested) && requested>=1 && requested<=120 && std::floor(requested)==requested,L"计时分钟数应为1到120");
+            const auto seconds = event.id.empty() ? requested*60 : 1500.;
+            require(config.GetNamedBoolean(L"TodoIslandEnabled") || event.id.empty(),L"待办已关闭");
+            tasks.refresh();
+            require(validId(event.id),L"待办标识无效");
+            auto index = locate(tasks.todos.items,event.id);
+            require(event.id.empty() || index<tasks.todos.items.Size(),L"待办已移除，请刷新");
+            if (!event.id.empty()) {
+                const auto task = tasks.list().GetObjectAt(index);
+                require(!task.GetNamedBoolean(L"completed"),L"待办已完成，请刷新");
+                auto title = field(task,L"title");
+                std::ranges::replace(title,L'\n',L' ');
+                size_t characters = 0;
+                for (size_t unit=0; unit<title.size(); ++unit) {
+                    if ((title[unit]<0xdc00 || title[unit]>0xdfff) && ++characters>60) { title.resize(unit); break; }
+                }
+                value.SetNamedValue(L"name",str(title));
+                value.SetNamedValue(L"todoId",str(event.id));
+            } else value.SetNamedValue(L"name",str(rest?L"休息":L"专注"));
+            // 同一待办的未结束专注复用原计时器，连续点击不会另建。
+            for (const auto& item : focus.timers.items) {
+                const auto timer = item.GetObject();
+                if (field(timer,L"todoId")==event.id && field(timer,L"mode")== (rest?L"countdown":L"pomodoro") &&
+                    timer.GetNamedNumber(rest?L"duration":L"focus")==seconds && (rest?field(timer,L"name")==L"休息":timer.GetNamedNumber(L"rounds")==1) &&
+                    !timer.GetNamedBoolean(L"finished")) {
+                    workbenchTimerId = field(timer,L"id");
+                    publish(false);
+                    SetEvent(server.wake.value);
+                    return;
+                }
+            }
+            value.SetNamedValue(L"mode",str(rest?L"countdown":L"pomodoro"));
+            value.SetNamedValue(rest?L"duration":L"focus",num(seconds));
+            value.SetNamedValue(L"rounds",num(1));
+            value.SetNamedValue(L"countUp",flag(false));
+            focus.operate(L"timerCreate",value,response);
+            workbenchTimerId = field(response,L"id");
+        } else if (event.command==L"workbenchTimer") {
+            const auto index = locate(focus.timers.items,event.id);
+            require(index<focus.timers.items.Size(),L"计时器已移除，请刷新");
+            require(std::isfinite(event.revision) && event.revision>0,L"计时版本无效");
+            Activity timer;
+            focus.present(focus.timers.items.GetObjectAt(index),timer);
+            value.SetNamedValue(L"id",str(event.id));
+            value.SetNamedValue(L"revision",num(event.revision));
+            value.SetNamedValue(L"action",str(timer.primary));
+            focus.operate(L"timerAction",value,response);
+            workbenchTimerId = event.id;
+        } else if (event.command==L"workbenchComplete" || event.command==L"workbenchSnooze") {
+            require(config.GetNamedBoolean(L"TodoIslandEnabled"),L"待办已关闭");
+            tasks.refresh();
+            const auto index = locate(tasks.todos.items,event.id);
+            require(validId(event.id) && !event.id.empty() && index<tasks.todos.items.Size(),L"待办已移除，请刷新");
+            if (tasks.list().GetObjectAt(index).GetNamedBoolean(L"completed")) return;
+            value.SetNamedValue(L"id",str(event.id));
+            if (event.command==L"workbenchSnooze") {
+                const auto now = GetTickCount64();
+                std::erase_if(workbenchSnoozes,[&](const auto& item) { return now-item.second>=750; });
+                const auto previous = workbenchSnoozes.find(event.id);
+                if (previous!=workbenchSnoozes.end() && now-previous->second<750) return;
+                value.SetNamedValue(L"minutes",num(10));
+                dispatch(L"todoSnooze",value,response);
+                workbenchSnoozes[event.id] = now;
+            } else dispatch(L"todoComplete",value,response);
+        } else if (event.command==L"workbenchMeeting") {
+            const auto cfg = calendarConfigFromJson(config);
+            require(cfg.enabled,L"日程已关闭");
+            const auto current = calendarSync.snapshot(cfg,unixNowModel());
+            const auto meeting = std::ranges::find_if(current.upcomingEvents,[&](const auto& item) {
+                return utf8ToWideModel(item.uid)==event.id;
+            });
+            require(meeting!=current.upcomingEvents.end(),L"日程已变化，请刷新");
+            const auto now = GetTickCount64();
+            if (workbenchMeetingId==event.id && now-workbenchMeetingAt<750) return;
+            if (const auto* message = openValidatedMeetingUrl(meeting->meetingUrl,L"workbenchMeeting")) throw message;
+            workbenchMeetingId = event.id;
+            workbenchMeetingAt = now;
+        } else if (event.command==L"workbenchQuotaRefresh") {
+            if (!testPipe()) {
+                quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
+                                            config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
+            }
+        } else throw L"未知工作台操作";
+        if (!submission) { publish(false); SetEvent(server.wake.value); return; }
+    } catch (const wchar_t* message) { reply->message = message; publish(false); }
+      catch (...) { reply->message = L"工作台操作失败"; publish(false); }
+    if (submission) server.workbenchReply.store(reply);
+    else server.workbenchActionReply.store(reply);
+    PostMessageW(window,Settings::workbenchReady,submission ? 0 : 1,0);
+}
+
 void Model::publish(bool animate) {
     cacheTracker.markDirty(ipc_cache::SnapshotDomain::Dynamic);
     if (!allowAlerts()) {
@@ -2756,11 +3007,16 @@ void Model::publish(bool animate) {
     }
     Activity next, todo;
     auto live = server.live.load();
-    next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
-    next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
-    bool music = !live || (!live->key.empty() && (live->playing || !next.hidePaused));
+    const bool keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
+    const bool hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
+    const auto persistentOptions = config.TryLookup(L"persistent");
+    const bool hasPersistentOptions = persistentOptions && persistentOptions.ValueType() == JsonValueType::Object;
+    const auto defaultMode = keepVisible ? persistent::Mode::AlwaysOn : persistent::Mode::ActiveOnly;
+    const auto configuredMode = hasPersistentOptions ? persistent::parseMode(
+        field(persistentOptions.GetObject(), L"mode", persistent::modeToString(defaultMode))) : defaultMode;
+    const bool residentEnabled = keepVisible && configuredMode != persistent::Mode::ActiveOnly;
     components.clear();
-    if (music) components.push_back(L"music");
+    if (!live || live->canPresentMusic(hidePaused)) components.push_back(L"music");
     running = false;
     for (auto entry : focus.timers.items) {
         auto timer = entry.GetObject();
@@ -2776,6 +3032,7 @@ void Model::publish(bool animate) {
          quotaSources.Size() > 0);
     Object cachedQuotaSnap{nullptr};
     std::vector<QuotaRow> filteredQuotaRows;
+    std::vector<QuotaRow> workbenchQuotaRows;
     if (showQuota) {
         cachedQuotaSnap = quotaMonitor.snapshot(quotaCfg, quotaSources, testPipe() ? Path{} : directory);
         auto rArr = cachedQuotaSnap.GetNamedArray(L"readings", Array{});
@@ -2854,6 +3111,9 @@ void Model::publish(bool animate) {
             } else {
                 row.detail = (ms.Size() > 0) ? field(ms.GetObjectAt(0), L"value", row.status) : row.status;
             }
+            if (hasRealMetric || testPipe()) {
+                workbenchQuotaRows.push_back(row);
+            }
             // 生产环境按“用户正在运行什么 Agent 就上什么 Agent”原则过滤：
             // 1) 未运行的本机 Agent 不硬塞上岛；2) 无真实额度读数的空项（如“暂无未过期的额度记录”）不占胶囊。
             if (!testPipe()) {
@@ -2865,6 +3125,20 @@ void Model::publish(bool animate) {
             }
             filteredQuotaRows.push_back(std::move(row));
         }
+        if (!testPipe() && !workbenchQuotaRows.empty()) {
+            std::stable_sort(workbenchQuotaRows.begin(), workbenchQuotaRows.end(), [&](const QuotaRow& a, const QuotaRow& b) {
+                const bool aFg = (!foregroundAgent.empty() && a.provider == foregroundAgent);
+                const bool bFg = (!foregroundAgent.empty() && b.provider == foregroundAgent);
+                if (aFg != bFg) return aFg;
+                const bool aRun = std::ranges::find(runningAgents, a.provider) != runningAgents.end();
+                const bool bRun = std::ranges::find(runningAgents, b.provider) != runningAgents.end();
+                if (aRun != bRun) return aRun;
+                const float aPct = a.percent >= 0.f ? a.percent : 101.f;
+                const float bPct = b.percent >= 0.f ? b.percent : 101.f;
+                return aPct < bPct;
+            });
+        }
+        if (workbenchQuotaRows.size() > 4) workbenchQuotaRows.resize(4);
         if (!testPipe() && !filteredQuotaRows.empty()) {
             // 当前前台激活窗口对应的 Agent 置顶排第 0 位，其余运行中有数据 Agent 按余量由低到高排序
             std::stable_sort(filteredQuotaRows.begin(), filteredQuotaRows.end(), [&](const QuotaRow& a, const QuotaRow& b) {
@@ -2915,7 +3189,7 @@ void Model::publish(bool animate) {
             }
         }
     }
-    bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
+    bool showResident = residentEnabled && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
     if (config.Lookup(L"IslandModuleOrder").ValueType()==JsonValueType::Array) {
@@ -2927,7 +3201,11 @@ void Model::publish(bool animate) {
         };
         std::stable_sort(components.begin(),components.end(),[&](auto& left,auto& right){return rank(left)<rank(right);});
     }
-    if (std::ranges::find(components,selected)==components.end()) selected = components.empty() ? L"music" : components.front();
+    if (components.empty()) {
+        selected.clear();
+    } else if (std::ranges::find(components,selected)==components.end()) {
+        selected = components.front();
+    }
     // 当任一 AI 会话进入等待审批/等待回复时，自动置顶聚焦到当前灵动岛，方便直接一键批准/拒绝/作答
     if (!practice.active && !waitingApprovalComp.empty()) {
         selected = waitingApprovalComp;
@@ -3162,8 +3440,8 @@ void Model::publish(bool animate) {
     next.compactWidth = static_cast<float>(std::clamp(config.GetNamedNumber(L"CompactWidth"),140.,480.));
     next.maxCompact = static_cast<float>(std::clamp(config.GetNamedNumber(L"AutoCompactMaxWidth"),140.,480.));
     next.autoCompact = config.GetNamedBoolean(L"AutoCompactWidth");
-    next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
-    next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
+    next.hidePaused = hidePaused;
+    next.keepVisible = keepVisible;
     next.mini = false; // 已移除迷你胶囊形态
     next.translation = config.GetNamedBoolean(L"Translation");
     applyLyricEffects(next,config);
@@ -3216,10 +3494,9 @@ void Model::publish(bool animate) {
     // 常驻模式配置反序列化（默认跟随 IslandKeepVisibleEnabled，绝不擅自常驻）
     {
         auto pcfg = persistent::Config::defaults();
-        pcfg.mode = next.keepVisible ? persistent::Mode::AlwaysOn : persistent::Mode::ActiveOnly;
-        if (config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
-            auto po = config.GetNamedObject(L"persistent");
-            pcfg.mode = persistent::parseMode(field(po, L"mode", next.keepVisible ? L"always_on" : L"active_only"));
+        pcfg.mode = configuredMode;
+        if (hasPersistentOptions) {
+            auto po = persistentOptions.GetObject();
             pcfg.layoutStyle = persistent::parseLayoutStyle(field(po, L"layout_style", L"inline_strip"));
             pcfg.stripStyle = persistent::parseStripStyle(field(po, L"strip_style", L"stacked"));
             pcfg.edgePeekAnchor = persistent::parseEdgeAnchor(field(po, L"edge_peek_anchor", L"top"));
@@ -3318,6 +3595,8 @@ void Model::publish(bool animate) {
     next.motion.damping = std::clamp(spring.GetNamedNumber(L"Damping",28),10.,80.);
     next.satelliteEnabled = config.GetNamedBoolean(L"IslandDualSatellite");
     next.componentCount = static_cast<int>(components.size());
+    // 通知或最后一项活动结束后，空列表没有可以继承展开状态的卡片。
+    if (components.empty() && !residentEnabled && next.card == Card::music) server.tier = 0;
     next.componentIndex = 0;
     if (!components.empty()) {
         auto selIt = std::ranges::find(components, selected);
@@ -3357,6 +3636,62 @@ void Model::publish(bool animate) {
     }
     server.osdEnabled = config.GetNamedBoolean(L"SystemStateHintsEnabled") && !config.GetNamedBoolean(L"PauseNotifications");
     server.offset = static_cast<int>(std::clamp(config.GetNamedNumber(L"OffsetMilliseconds"),-60000.,60000.));
+    // 工作台摘要附加到最终发布帧，不改变底层活动选择和展开层级。
+    if (workbenchEnabled()) {
+        workbenchActive = true;
+        auto& workbench = next.workbench.emplace();
+        workbench.todosEnabled = config.GetNamedBoolean(L"TodoIslandEnabled");
+        if (workbenchVisible) {
+            workbench.cpuPercent = metrics.cpuPercent;
+            workbench.memPercent = metrics.memPercent;
+            workbench.cpuHistory = workbenchCpuHistory;
+            workbench.memHistory = workbenchMemHistory;
+            workbench.audioRows = workbenchReadings.rows;
+        }
+        SYSTEMTIME local{};
+        GetLocalTime(&local);
+        static constexpr const wchar_t* weekdays[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
+        workbench.dateLabel = std::format(L"{}月{}日 {}",local.wMonth,local.wDay,weekdays[std::min<unsigned>(local.wDayOfWeek,6)]);
+        workbench.dayOfMonth = static_cast<int>(local.wDay);
+        const auto month = std::chrono::year(static_cast<int>(local.wYear))/std::chrono::month(local.wMonth);
+        workbench.firstWeekday = static_cast<int>((std::chrono::weekday(std::chrono::sys_days(month/std::chrono::day(1))).c_encoding()+6)%7);
+        workbench.daysInMonth = static_cast<int>(static_cast<unsigned>(std::chrono::year_month_day_last(month/std::chrono::last).day()));
+        workbench.daysInPreviousMonth = static_cast<int>(static_cast<unsigned>(std::chrono::year_month_day_last((month-std::chrono::months(1))/std::chrono::last).day()));
+        if (config.GetNamedBoolean(L"TodoIslandEnabled")) workbench.todos = todo.todoRows;
+        const auto timers = focus.timers.items;
+        auto timerIndex = locate(timers,workbenchTimerId);
+        if (timerIndex==timers.Size() && selected.starts_with(L"timer:")) timerIndex = locate(timers,selected.substr(6));
+        if (timerIndex==timers.Size()) {
+            for (unsigned index=0; index<timers.Size(); ++index) {
+                if (timers.GetObjectAt(index).GetNamedBoolean(L"running")) { timerIndex=index; break; }
+            }
+        }
+        if (timerIndex==timers.Size() && timers.Size()>0) timerIndex = 0;
+        if (timerIndex<timers.Size()) {
+            Activity timer;
+            focus.present(timers.GetObjectAt(timerIndex),timer);
+            workbench.timerId = timer.id;
+            workbench.timerTitle = timer.title;
+            workbench.timerValue = timer.value;
+            workbench.timerAction = timer.primary;
+            workbench.timerRevision = timer.revision;
+            workbench.timerRunning = timer.running;
+            workbench.timerProgress = timer.progress;
+        }
+        if (calCfg.enabled) {
+            const auto upcoming = calendarSync.snapshot(calCfg,unixNowModel()).upcomingEvents;
+            if (!upcoming.empty()) {
+                const auto& meeting = upcoming.front();
+                workbench.meetingId = utf8ToWideModel(meeting.uid);
+                workbench.meetingTitle = utf8ToWideModel(meeting.summary);
+                workbench.meetingTime = utf8ToWideModel(calendar::formatTimeRange(meeting.startSec,meeting.endSec,meeting.allDay));
+                workbench.canJoin = calendar::validateCalendarUrl(meeting.meetingUrl);
+            }
+        }
+        workbench.quotaEnabled = quotaCfg.GetNamedBoolean(L"enabled", false) || quotaSources.Size() > 0;
+        workbench.quotaPending = cachedQuotaSnap && cachedQuotaSnap.GetNamedBoolean(L"pending", false);
+        workbench.quotaRows = std::move(workbenchQuotaRows);
+    } else clearWorkbench();
     auto previous = server.activity.load();
     if (!previous || *previous!=next || animate) {
         server.activity.store(std::make_shared<Activity>(std::move(next)));
@@ -5988,7 +6323,9 @@ void Model::input() {
     for (const auto& event : queue) {
         try {
             Object value, response;
-            if (event.command==L"quickParse" || event.command==L"quickSave") {
+            if (event.command.starts_with(L"workbench")) {
+                workbenchInput(event);
+            } else if (event.command==L"quickParse" || event.command==L"quickSave") {
                 auto reply = std::make_shared<Settings::QuickReply>();
                 reply->request = static_cast<unsigned>(event.revision);
                 try {
@@ -6705,11 +7042,14 @@ DWORD Model::delay() const {
     // Notifications::delay 内部即 computeNotificationDelayMs(pending, standby)：pending 时恒为 50ms，
     // 非 pending 时 >= 1000ms；以非待机参数探测 pending 后交由 computeModelDelayMs 统一计算一次
     ctx.pendingNotificationListener = notifications.delay(false) < telemetry::kDefaultIdleDelayMs;
-    return static_cast<DWORD>(telemetry::computeModelDelayMs(ctx));
+    const auto delayMs = static_cast<DWORD>(telemetry::computeModelDelayMs(ctx));
+    return workbenchVisible ? std::min<DWORD>(delayMs,1000) : delayMs;
 }
 
 void Model::tick() {
     auto tickTime = GetTickCount64();
+    if (workbenchVisible && (!workbenchEnabled() || !enabled || server.manual || server.locked || server.fullscreenSuppressed)) setWorkbenchVisible(false);
+    requestWorkbenchSample(tickTime);
     const bool asyncChanged = drainAsyncResults();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
@@ -6871,7 +7211,7 @@ void Model::tick() {
     if (wantVolumeTick) {
         nextVolume = now + 1000;
     }
-    if (tickProbe.sampleTickMetrics || wantVolumeTick) {
+    if (tickProbe.sampleTickMetrics || wantVolumeTick || workbenchVisible) {
         requestMetricsAsync(now, tickProbe.collectGpu, tickProbe.collectNet, tickProbe.collectDisk, tickProbe.collectMic, wantVolumeTick);
     }
     if (tickProbe.sampleDesktopBattery && now >= nextBattery) {

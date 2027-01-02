@@ -5,6 +5,9 @@
 #include "render_lifecycle.h"
 #include "settings_merge.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -252,6 +255,67 @@ void testIslandMotionPolicyAndFrames() {
     check(!m.tick(3.016), "explicit reduced motion snaps instead of animating");
 }
 
+void testCardOpeningGeometry() {
+    using namespace island;
+    constexpr MorphRect card{218., 14., 404., 168.};
+    constexpr MorphRect capsule{310., 14., 220., 42.};
+    constexpr MorphRect music{140., 14., 560., 192.};
+    constexpr double radius = 28.;
+
+    // 按宿主顺序逐帧刷新目标、推进动画，直至切回最终几何。宽长条进卡时宽度减小、高度增大。
+    auto converges = [&](IslandMorph& morph, MorphRect from, double fromRadius, double start) {
+        const std::array goal{card.x, card.y, card.w, card.h, radius};
+        std::array previous{from.x, from.y, from.w, from.h, fromRadius};
+        constexpr int fps = 240;
+        constexpr double epsilon = 1e-6;
+        for (int frame = 0; frame <= 2 * fps; ++frame) {
+            const double now = start + static_cast<double>(frame) / fps;
+            morph.updateTarget(card, radius, now);
+            if (!morph.tick(now)) {
+                for (std::size_t i = 0; i < goal.size(); ++i) {
+                    if (std::abs(previous[i] - goal[i]) > 0.05) return false;
+                }
+                return frame > 1 && !morph.active();
+            }
+            const auto p = morph.presentation(now, 840., 310.);
+            const std::array current{p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.radius};
+            for (std::size_t i = 0; i < goal.size(); ++i) {
+                if (frame == 0 && std::abs(current[i] - previous[i]) > epsilon) return false;
+                if (!(current[i] >= std::min(previous[i], goal[i]) - epsilon &&
+                      current[i] <= std::max(previous[i], goal[i]) + epsilon)) return false;
+            }
+            previous = current;
+        }
+        return false;
+    };
+
+    auto opens = [&](MorphRect from, double fromStrip, double fromMini) {
+        IslandMorph morph;
+        morph.transition(from, from.h / 2., fromStrip, fromMini, 0., MorphMode::Card,
+                         card, radius, 0., true, 480.);
+        return converges(morph, from, from.h / 2., 0.);
+    };
+    check(opens(capsule, 0., 0.), "胶囊展开为卡片时无回摆");
+    check(opens({64., 14., 712., 34.}, 0., 0.), "常驻长条收窄为卡片时无回摆");
+    check(opens({346., 14., 148., 14.}, 0., 1.), "迷你胶囊展开为卡片时无回摆");
+    check(opens({392., 3., 56., 5.}, 1., 0.), "隐藏细条展开为卡片时无回摆");
+
+    // 收起中重开时速度反向，展开中换成更近的目标时速度可能过大。
+    IslandMorph reopen;
+    reopen.transition(card, radius, 0., 0., 1., MorphMode::Normal, capsule, 21., 0., true, 440.);
+    const auto closing = reopen.presentation(.068, 840., 310.);
+    reopen.transition(closing.rect, closing.radius, 0., 0., closing.cardMix, MorphMode::Card,
+                      card, radius, .068, true, 480.);
+    check(closing.active && converges(reopen, closing.rect, closing.radius, .068),
+          "收起途中重新展开时立即转向并平稳停下");
+
+    IslandMorph resize;
+    resize.transition(capsule, 21., 0., 0., 0., MorphMode::Card, music, radius, 0., true, 480.);
+    const auto opening = resize.presentation(.086, 840., 310.);
+    check(opening.active && opening.rect.w < card.w && converges(resize, opening.rect, opening.radius, .086),
+          "展开途中切换到较近的目标时无过冲");
+}
+
 void testSystemReduceMotionAnimationMerge() {
     testIslandMotionPolicyAndFrames();
     using island::settings_merge::computeEffectiveAnimationEnabled;
@@ -281,6 +345,7 @@ int main() {
     testAiSessionActionFeedback();
     testNotificationHonestStatusAndOtpQueue();
     testSystemReduceMotionAnimationMerge();
+    testCardOpeningGeometry();
 
     std::printf("\nSummary: passed=%d failed=%d\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

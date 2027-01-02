@@ -38,6 +38,16 @@ struct Frame {
     bool alternate = false, playing = true, dual = false;
     bool liked = false, muted = false, bottom = false, layoutPreview = false;
     bool hiddenStrip = false;
+    bool workbenchOpen = false, workbenchPinned = false, workbenchEditing = false, workbenchPending = false;
+    bool workbenchPreviewed = false;
+    WorkbenchView workbenchView{};
+    WorkbenchPage workbenchPreviousPage = WorkbenchPage::home;
+    float workbenchPageMix = 1.f; // 宿主提供已缓动的 0 到 1 页签过渡进度。
+    unsigned workbenchSelectionStart = 0, workbenchSelectionEnd = 0;
+    bool workbenchCaretVisible = false;
+    std::wstring workbenchDraft, workbenchMessage;
+    std::wstring workbenchActionMessage;
+    Box workbenchEntry{}; // 宿主提供独立启动按钮在当前帧画布中的矩形，为空时不绘制。
     bool morphActive = false;
     float stripMix = 0.f, miniMix = 0.f, cardMix = 0.f;
     float classicAlpha = 1.f, miniAlpha = 0.f, cardAlpha = 0.f;
@@ -70,6 +80,7 @@ struct Frame {
     int stripHoverTile = -1;
     bool stripPinned = false;
     float stripOpacity = 1.f;
+    float musicVisibility = 1.f;
     int pagerIndex = 0, pagerTotal = 0;
     float pagerDotsAlpha = 0.f;
     bool edgePeekHovered = false;
@@ -116,6 +127,7 @@ public:
     static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
+    bool fadeLastFrame(float opacity) noexcept;
     bool lyricTransitionActive() const noexcept;
     bool lyricParticlesActive(const Frame& frame) const noexcept;
     bool glowFading() const noexcept;

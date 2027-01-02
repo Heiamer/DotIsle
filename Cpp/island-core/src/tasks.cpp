@@ -44,24 +44,26 @@ static bool completed(const Object& item,View date) {
     return item.GetNamedBoolean(L"completed") && (!item.GetNamedBoolean(L"daily") || field(item,L"completedDate")==date);
 }
 
-void Tasks::quick(View command,const Object& value,const Object& response) {
+void Tasks::quick(View command,const Object& value,const Object& response,bool workbench) {
     auto tick = GetTickCount64();
-    while (!drafts.empty() && drafts.front().expiry<=tick) drafts.pop_front();
+    std::erase_if(drafts,[&](const auto& draft) { return draft.expiry<=tick; });
     if (command==L"quickReminderCommit") {
         auto request = clean(field(value,L"clientRequestId"),120);
         require(!request.empty(),L"缺少提交标识");
-        for (auto& [previous,id] : commits) {
-            if (previous!=request) continue;
+        for (auto& [previous,id,owner] : commits) {
+            if (previous!=request || owner!=workbench) continue;
             response.SetNamedValue(L"id",str(id));
             response.SetNamedValue(L"todos",list());
             return;
         }
-        auto draft = std::ranges::find(drafts,field(value,L"previewToken"),&Draft::token);
+        auto draft = std::ranges::find_if(drafts,[&](const auto& entry) {
+            return entry.token==field(value,L"previewToken") && entry.workbench==workbench;
+        });
         require(draft!=drafts.end(),L"预览已过期，请重新解析");
         require(field(draft->fields,L"date")+field(draft->fields,L"time")>today+now,L"提醒时间已到，请重新解析");
         operate(L"todoSave",draft->fields,response);
         drafts.erase(draft);
-        commits.emplace_back(request,field(response,L"id"));
+        commits.push_back({request,field(response,L"id"),workbench});
         if (commits.size()>32) commits.pop_front();
         response.SetNamedValue(L"message",str(L"已创建提醒"));
         return;
@@ -77,13 +79,20 @@ void Tasks::quick(View command,const Object& value,const Object& response) {
     fields.SetNamedValue(L"date",str(date));
     fields.SetNamedValue(L"time",str(clock));
     auto token = uniqueId(L"qr-");
-    drafts.push_back({token,fields,tick+120000});
-    if (drafts.size()>8) drafts.pop_front();
+    drafts.push_back({token,fields,tick+120000,workbench});
+    if (std::ranges::count(drafts,workbench,&Draft::workbench)>8) {
+        drafts.erase(std::ranges::find(drafts,workbench,&Draft::workbench));
+    }
     for (auto pair : fields) response.SetNamedValue(pair.Key(),pair.Value());
     response.SetNamedValue(L"previewToken",str(token));
     response.SetNamedValue(L"minutePrecision",flag(true));
     response.SetNamedValue(L"expiresAt",num(static_cast<double>(system_clock::to_time_t(system_clock::now()))+120));
     response.SetNamedValue(L"message",str(L"将在 "+date+L" "+clock+L" 提醒"));
+}
+
+void Tasks::clearWorkbenchQuick() {
+    std::erase_if(drafts,[](const auto& draft) { return draft.workbench; });
+    std::erase_if(commits,[](const auto& commit) { return commit.workbench; });
 }
 
 void Tasks::load(const Path& path) {
@@ -136,10 +145,10 @@ bool Tasks::present(Activity& card, View preferred) const {
         auto until = field(task,L"snoozeUntil");
         if (!until.empty() && until.size()>=16) clock = until.substr(11);
         if (!first || id==preferred) first=task;
-        if (rows.size()<12) {
-            if (id==preferred) rows.insert(rows.begin(),TodoRow{id,title,clock});
-            else rows.push_back(TodoRow{id,title,clock});
-        }
+        if (id==preferred) {
+            rows.insert(rows.begin(),TodoRow{id,title,clock});
+            if (rows.size()>12) rows.pop_back();
+        } else if (rows.size()<12) rows.push_back(TodoRow{id,title,clock});
         ++pending;
     }
     if (!first) return false;
@@ -206,7 +215,8 @@ void Tasks::operate(View command,const Object& value,const Object& response) {
             auto date = field(task,L"date"), clock = field(task,L"time"), until = field(task,L"snoozeUntil");
             if (task.GetNamedBoolean(L"daily")) date = std::max(date,today);
             if (!until.empty()) { date=until.substr(0,10); clock=until.substr(11); }
-            auto nextTime = std::max(parseDate(date,clock),parseDate(today,now))+minutes(static_cast<int>(delay));
+            // 普通待办没有时刻，延后从当前时间起算。
+            auto nextTime = std::max(parseDate(date,clock.empty() ? View(L"00:00") : View(clock)),parseDate(today,now))+minutes(static_cast<int>(delay));
             require(nextTime<sys_days(year(10000)/January/1),L"超出日期范围");
             task.SetNamedValue(L"snoozeUntil",str(std::format(L"{:%F %R}",nextTime)));
             task.SetNamedValue(L"lastRemindedDate",str(today));

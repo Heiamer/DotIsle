@@ -1,16 +1,22 @@
 #include "warp_pixel_check.h"
 #include "render_lifecycle.h"
+#ifdef _WIN32
+#include "workbench_painter.h"
+#endif
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
 #include "renderer.h"
 #include "morph.h"
+#include "sidedock.h"
+#include "taskbar.h"
 #include "settings_merge.h"
 #include <objbase.h>
 #include <windows.h>
@@ -745,6 +751,13 @@ void testLyricTransitions() {
         }
         act->animation = false;
         CHECK(sample(.176f) == settled);
+        // 恢复音乐时，第一帧文字必须和最终帧一致，不能将空闲提示当作上一句歌词。
+        act->animation = true;
+        auto idle = std::make_shared<Playback>();
+        idle->ready = true;
+        before.live = idle;
+        after.musicVisibility = .35f;
+        CHECK(sample(.025f) == settled);
         std::printf("lyrics %s: %zu distinct midframes, matched settled and motion-off pixels\n", compact ? "compact" : "expanded", seen.size());
     }
     ++g_passed;
@@ -920,6 +933,466 @@ void testRealHandleLeakRegression() {
     ++g_passed;
 }
 
+void saveBgraPng(const std::wstring& path, const island::OffscreenPixelBuffer& buf) {
+    std::vector<uint8_t> comp(buf.bgra.size(), 255u);
+    for (uint32_t y = 0; y < buf.height; ++y) {
+        const float v = static_cast<float>(y) / static_cast<float>(std::max(1u, buf.height - 1u));
+        for (uint32_t x = 0; x < buf.width; ++x) {
+            const float u = static_cast<float>(x) / static_cast<float>(std::max(1u, buf.width - 1u));
+            const float g1 = std::exp(-((u - 0.25f) * (u - 0.25f) * 5.0f + (v - 0.25f) * (v - 0.25f) * 3.0f));
+            const float g2 = std::exp(-((u - 0.78f) * (u - 0.78f) * 5.0f + (v - 0.72f) * (v - 0.72f) * 3.0f));
+            const float bgR = std::clamp(0.08f + 0.16f * g1 + 0.24f * g2, 0.f, 1.f) * 255.f;
+            const float bgG = std::clamp(0.11f + 0.22f * g1 + 0.17f * g2, 0.f, 1.f) * 255.f;
+            const float bgB = std::clamp(0.17f + 0.30f * g1 + 0.14f * g2, 0.f, 1.f) * 255.f;
+            const std::size_t idx = (static_cast<std::size_t>(y) * buf.width + x) * 4u;
+            const float sa = static_cast<float>(buf.bgra[idx + 3]) / 255.f;
+            comp[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 0]) + bgB * (1.f - sa), 0.f, 255.f));
+            comp[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 1]) + bgG * (1.f - sa), 0.f, 255.f));
+            comp[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 2]) + bgR * (1.f - sa), 0.f, 255.f));
+            comp[idx + 3] = 255u;
+        }
+    }
+    IWICImagingFactory* wic = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic) {
+        IWICStream* stream = nullptr;
+        IWICBitmapEncoder* enc = nullptr;
+        IWICBitmapFrameEncode* frameEnc = nullptr;
+        if (SUCCEEDED(wic->CreateStream(&stream)) && stream &&
+            SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc &&
+            SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(enc->CreateNewFrame(&frameEnc, nullptr)) && frameEnc &&
+            SUCCEEDED(frameEnc->Initialize(nullptr))) {
+            frameEnc->SetSize(buf.width, buf.height);
+            WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+            frameEnc->SetPixelFormat(&fmt);
+            frameEnc->WritePixels(buf.height, buf.width * 4u, static_cast<UINT>(comp.size()), comp.data());
+            frameEnc->Commit();
+            enc->Commit();
+        }
+        if (frameEnc) frameEnc->Release();
+        if (enc) enc->Release();
+        if (stream) stream->Release();
+        wic->Release();
+    }
+}
+
+struct ControlCenter { float x, y; };
+
+void testWorkbenchGeometryAndWarp() {
+    using namespace island;
+    CHECK(!workbench_ui::hasDraft(L" \t\r\n　"));
+    CHECK(workbench_ui::hasDraft(L" 待办 "));
+    CHECK(WorkbenchLayout::editor() == Box(26.f,56.f,508.f,36.f));
+    CHECK(WorkbenchLayout::bodyHeight == 156.f && WorkbenchLayout::height == 196.f);
+    for(bool vertical:{false,true}) for(float shortSide:{8.f,26.f,36.f,48.f}){
+        const Box slot=vertical?Box{7.f,9.f,shortSide,34.f}:Box{7.f,9.f,34.f,shortSide};
+        const auto entry=WorkbenchLayout::entry(slot,vertical);
+        CHECK(entry.width>0.f&&entry.height>0.f);
+        CHECK(entry.left>=slot.left&&entry.top>=slot.top);
+        CHECK(entry.left+entry.width<=slot.left+slot.width&&entry.top+entry.height<=slot.top+slot.height);
+    }
+    WorkbenchSnapshot empty;
+    WorkbenchSnapshot snapshot;
+    snapshot.timerId=L"timer-1";snapshot.timerTitle=L"整理排期";snapshot.timerValue=L"24:59";
+    snapshot.timerAction=L"pause";snapshot.timerRunning=true;snapshot.timerProgress=.8f;
+    snapshot.meetingId=L"event-1";snapshot.meetingTitle=L"方案讨论";snapshot.meetingTime=L"15:00 — 15:30";snapshot.canJoin=true;
+    snapshot.dateLabel=L"2027年1月";snapshot.dayOfMonth=1;snapshot.firstWeekday=4;snapshot.daysInMonth=31;
+    snapshot.daysInPreviousMonth=31;snapshot.cpuPercent=21;snapshot.memPercent=78;snapshot.cpuHistory={9,13,7,21,12,30,21};snapshot.memHistory={66,68,70,69,73,75,74,78};
+    snapshot.audioRows={{L"master",L"系统音量",69,false,L"master-test"},{L"music",L"网易云音乐",100,false,L"music-test"},{L"app",L"Chrome",86,false,L"app-test"}};
+    snapshot.todos={{L"a",L"确认讨论材料",L"15:10"},{L"b",L"整理排期清单",L"16:00"},
+        {L"c",L"发出本次记录",L""},{L"d",L"第四项待办",L"17:00"},{L"e",L"第五项待办",L""}};
+    snapshot.quotaEnabled=true;
+    snapshot.quotaRows={
+        {L"claude",L"Claude Code",L"Pro",L"OK",L"78%",78.f,64.f,78.f,
+            {{L"5 小时窗口",L"78%",L"03:15 重置 · 剩 1.1小时",78.f},{L"每周额度",L"64%",L"12/31 10:57 重置 · 剩 3.4天",64.f}}},
+        {L"codex",L"Codex",L"Plus",L"OK",L"24%",24.f,81.f,24.f,
+            {{L"5 小时窗口",L"24%",L"04:00 重置 · 剩 1.9小时",24.f},{L"每周额度",L"81%",L"01/05 08:00 重置 · 剩 4.2天",81.f}}},
+    };
+    auto live=std::make_shared<Playback>();
+    live->key=L"workbench-test";live->ready=live->playing=live->canSeek=live->canChangeShuffle=true;
+    live->title=L"窗边的午后";live->artist=L"海岸";live->prevLine=L"远处的海风穿过树影";live->line=L"晚风轻轻吹过";live->nextLine=L"霓虹在街角慢慢亮起";live->position=72.;live->duration=180.;
+    auto art=std::make_shared<Artwork>();
+    for(unsigned y=0;y<Artwork::side;++y) for(unsigned x=0;x<Artwork::side;++x){
+        const size_t offset=(static_cast<size_t>(y)*Artwork::side+x)*4u;
+        art->pixels[offset]=static_cast<uint8_t>(100u+x%100u);art->pixels[offset+1]=static_cast<uint8_t>(40u+y%100u);
+        art->pixels[offset+2]=static_cast<uint8_t>(60u+(x+y)%160u);art->pixels[offset+3]=255u;
+    }
+    live->artwork=art;
+    const auto verifyTargets=[&](WorkbenchView view,const WorkbenchSnapshot& data,const Playback* playback){
+        const auto targets=WorkbenchLayout::targets(data,playback,view);
+        for(size_t i=0;i<targets.size();++i){const auto& t=targets[i];
+            const size_t rowLimit = t.action==WorkbenchAction::audioLevel ? data.audioRows.size()
+                                  : t.action==WorkbenchAction::quotaSelect ? data.quotaRows.size()
+                                                                           : data.todos.size();
+            CHECK(t.row>=-1&&t.row<static_cast<int>(rowLimit));
+            CHECK(t.box.left>=0.f&&t.box.top>=0.f&&t.box.width>0.f&&t.box.height>0.f);
+            CHECK(t.box.left+t.box.width<=WorkbenchLayout::widthFor(view.page)&&t.box.top+t.box.height<=WorkbenchLayout::heightFor(view.page));
+            for(size_t j=i+1;j<targets.size();++j){const auto& b=targets[j].box;
+                if(!(std::min(t.box.left+t.box.width,b.left+b.width)<=std::max(t.box.left,b.left)||
+                    std::min(t.box.top+t.box.height,b.top+b.height)<=std::max(t.box.top,b.top)))
+                    std::fprintf(stderr,"workbench target overlap page=%d lead=%d reversed=%d a=%d b=%d\n",static_cast<int>(view.page),
+                        static_cast<int>(view.lead),view.reversed,static_cast<int>(t.action),static_cast<int>(targets[j].action));
+                CHECK(std::min(t.box.left+t.box.width,b.left+b.width)<=std::max(t.box.left,b.left)||
+                    std::min(t.box.top+t.box.height,b.top+b.height)<=std::max(t.box.top,b.top));}
+            for(const auto size:{Box{0.f,0.f,420.f,147.f},Box{0.f,0.f,280.f,98.f},Box{0.f,0.f,560.f,196.f}}){
+                const auto fit=WorkbenchLayout::fit(size.width,size.height,view.page);
+                CHECK(t.box.contains(fit.localX(fit.left+(t.box.left+t.box.width*.5f)*fit.scale),
+                    fit.localY(fit.top+(t.box.top+t.box.height*.5f)*fit.scale)));}
+        }
+    };
+    constexpr WorkbenchPage pages[]{WorkbenchPage::home,WorkbenchPage::music,WorkbenchPage::calendar,WorkbenchPage::focus,WorkbenchPage::todos,WorkbenchPage::quota};
+    constexpr std::wstring_view names[]{L"home",L"music",L"calendar",L"focus",L"todos",L"quota"};
+    for(auto page:pages){WorkbenchView view{};view.page=page;view.todoOffset=2u;verifyTargets(view,snapshot,live.get());verifyTargets(view,empty,nullptr);}
+    for(auto lead:{WorkbenchLead::automatic,WorkbenchLead::music,WorkbenchLead::calendar,WorkbenchLead::todos})for(bool reversed:{false,true}){
+        WorkbenchView view{};view.lead=lead;view.reversed=reversed;verifyTargets(view,snapshot,live.get());}
+    WorkbenchView paged{};paged.page=WorkbenchPage::todos;paged.todoOffset=2u;
+    const auto pagedTargets=WorkbenchLayout::targets(snapshot,live.get(),paged);
+    CHECK(std::any_of(pagedTargets.begin(),pagedTargets.end(),[](const auto& t){return t.row==4;}));
+    for(auto previous:pages)for(auto current:pages)for(float mix:{0.f,.25f,.5f,.75f,1.f}){
+        float sum=0.f;
+        for(unsigned i=0;i<6u;++i){const auto slot=WorkbenchLayout::navigationSlot(i,current,previous,mix);CHECK(slot.width>=27.f);sum+=slot.width;}
+        CHECK(std::abs(sum+44.f-WorkbenchLayout::dock(current).width)<.01f);
+    }
+    wchar_t directory[MAX_PATH]{};const DWORD length=GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_DIR",directory,ARRAYSIZE(directory));
+    const auto capture=[&](const std::wstring& name,const OffscreenPixelBuffer& shot){if(!length||length>=ARRAYSIZE(directory))return;
+        const auto path=std::wstring(directory)+L"\\workbench_v2_"+name+L".png";saveBgraPng(path,shot);CHECK(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES);};
+    Renderer renderer;
+    auto act=makeActivityForCard(Card::timer,L"Top");act->animation=false;act->workbench=snapshot;
+    for(UINT dpi:{96u,144u,192u})for(const auto dock:{L"top",L"left",L"right",L"taskbar"}){
+        std::vector<std::vector<uint8_t>> pageFrames;
+        for(unsigned index=0;index<6u;++index){
+            Frame frame{};frame.activity=act;frame.live=live;frame.playing=false;frame.workbenchOpen=true;frame.workbenchView.page=pages[index];
+            frame.workbenchView.todoOffset=2u;frame.workbenchDraft=L"下午三点发排期";frame.workbenchMessage=L"提醒时间：今天 15:00";frame.workbenchPreviewed=true;
+            frame.width=WorkbenchLayout::widthFor(pages[index]);frame.height=WorkbenchLayout::heightFor(pages[index]);frame.radius=WorkbenchLayout::bodyRadius;frame.posY=top;
+            Box shell{(canvasWidth-frame.width)*.5f,frame.posY,frame.width,frame.height};
+            if(std::wstring_view(dock)==L"left"||std::wstring_view(dock)==L"right"){frame.sideDock=true;frame.sideRight=std::wstring_view(dock)==L"right";
+                frame.sideExpanded=true;frame.sideExpandMix=1.f;shell={frame.sideRight?canvasWidth-frame.width-14.f:14.f,14.f,frame.width,frame.height};
+                frame.sideCard=frame.sideMorphBox=shell;frame.sideMorphRadius=30.f;frame.sideCapsule={frame.sideRight?790.f:0.f,14.f,36.f,202.f};
+            }else if(std::wstring_view(dock)==L"taskbar"){frame.taskbar=true;frame.taskbarExpanded=true;shell={(canvasWidth-frame.width)*.5f,24.f,frame.width,frame.height};
+                frame.taskbarCard=shell;frame.taskbarCapsule={260.f,252.f,320.f,40.f};frame.workbenchEntry=WorkbenchLayout::entry({260.f,252.f,34.f,40.f},false);}
+            const auto shot=renderer.renderOffscreenWarp(frame,dpi);CHECK(shot.usingWarp);
+            CHECK(shot.width==wp::expectedPhysicalPixels(canvasWidth,dpi)&&shot.height==wp::expectedPhysicalPixels(canvasHeight,dpi));
+            const auto result=wp::evaluateRenderedSurface(shot.bgra,shot.width,shot.height,scaleFocusRegion(
+                {static_cast<uint32_t>(shell.left),static_cast<uint32_t>(shell.top),static_cast<uint32_t>(shell.width),static_cast<uint32_t>(WorkbenchLayout::bodyHeightFor(pages[index]))},dpi,shot.width,shot.height),64u);
+            CHECK(result.nonBlank&&result.hasOpaqueCore&&result.hasColorDetail&&result.cornersTransparent);
+            const float scale=static_cast<float>(dpi)/96.f;
+            const auto alphaAt=[&](float x,float y){const auto i=(static_cast<size_t>(std::lround(y*scale))*shot.width+static_cast<size_t>(std::lround(x*scale)))*4u;CHECK(i+3u<shot.bgra.size());return shot.bgra[i+3u];};
+            const auto nav=WorkbenchLayout::dock(pages[index]);
+            CHECK(alphaAt(shell.left+shell.width*.5f,shell.top+WorkbenchLayout::bodyHeightFor(pages[index])+3.f)==0u);
+            CHECK(alphaAt(shell.left+60.f,shell.top+nav.top+13.f)==0u);
+            CHECK(alphaAt(shell.left+nav.left+10.f,shell.top+nav.top+13.f)>200u);
+            capture(std::wstring(dock)+L"_"+std::wstring(names[index])+L"_"+std::to_wstring(dpi),shot);pageFrames.push_back(shot.bgra);
+            if(std::wstring_view(dock)==L"top"&&pages[index]==WorkbenchPage::quota){
+                frame.workbenchView.quotaIndex=1u;
+                const auto secondProvider=renderer.renderOffscreenWarp(frame,dpi);
+                CHECK(secondProvider.bgra!=shot.bgra);
+                capture(L"quota_second_"+std::to_wstring(dpi),secondProvider);
+                frame.workbenchView.quotaIndex=0u;
+                act->workbench=empty;
+                const auto quotaEmpty=renderer.renderOffscreenWarp(frame,dpi);
+                CHECK(quotaEmpty.bgra!=shot.bgra);
+                capture(L"quota_empty_"+std::to_wstring(dpi),quotaEmpty);
+                act->workbench=snapshot;
+            }
+            if(std::wstring_view(dock)==L"top"&&pages[index]==WorkbenchPage::focus){
+                act->workbench=empty;
+                const auto focusIdle=renderer.renderOffscreenWarp(frame,dpi);
+                CHECK(focusIdle.bgra!=shot.bgra);
+                capture(L"focus_idle_"+std::to_wstring(dpi),focusIdle);
+                act->workbench=snapshot;
+            }
+            if(std::wstring_view(dock)==L"top"&&pages[index]==WorkbenchPage::calendar){
+                act->workbench=empty;act->workbench->dateLabel=snapshot.dateLabel;act->workbench->dayOfMonth=snapshot.dayOfMonth;
+                act->workbench->firstWeekday=snapshot.firstWeekday;act->workbench->daysInMonth=snapshot.daysInMonth;act->workbench->daysInPreviousMonth=snapshot.daysInPreviousMonth;
+                const auto calEmpty=renderer.renderOffscreenWarp(frame,dpi);
+                CHECK(calEmpty.bgra!=shot.bgra);
+                capture(L"calendar_empty_"+std::to_wstring(dpi),calEmpty);
+                act->workbench=snapshot;
+            }
+            if(std::wstring_view(dock)==L"top"&&pages[index]==WorkbenchPage::todos){
+                act->workbench=empty;
+                const auto todosEmpty=renderer.renderOffscreenWarp(frame,dpi);
+                CHECK(todosEmpty.bgra!=shot.bgra);
+                capture(L"todos_empty_"+std::to_wstring(dpi),todosEmpty);
+                act->workbench=snapshot;
+            }
+            if(std::wstring_view(dock)==L"top"&&pages[index]==WorkbenchPage::home){act->workbench=empty;frame.live.reset();const auto emptyShot=renderer.renderOffscreenWarp(frame,dpi);CHECK(emptyShot.bgra!=shot.bgra);capture(L"empty_"+std::to_wstring(dpi),emptyShot);
+                act->workbench=snapshot;frame.live=live;frame.workbenchView.lead=WorkbenchLead::todos;frame.workbenchView.reversed=true;capture(L"reversed_"+std::to_wstring(dpi),renderer.renderOffscreenWarp(frame,dpi));
+                frame.workbenchView.lead=WorkbenchLead::calendar;capture(L"calendar_lead_"+std::to_wstring(dpi),renderer.renderOffscreenWarp(frame,dpi));
+                frame.workbenchView={};frame.highContrast=true;frame.hcWindowText=0xffffffu;frame.hcHighlight=0xffff00u;
+                const auto highContrast=renderer.renderOffscreenWarp(frame,dpi);CHECK(highContrast.bgra!=shot.bgra);capture(L"contrast_"+std::to_wstring(dpi),highContrast);
+                frame.highContrast=false;act->workbench->timerValue=L"1:24:59";capture(L"long_timer_"+std::to_wstring(dpi),renderer.renderOffscreenWarp(frame,dpi));act->workbench=snapshot;
+                frame.workbenchView={};frame.workbenchView.page=WorkbenchPage::music;frame.workbenchPreviousPage=WorkbenchPage::home;frame.workbenchPageMix=.5f;const auto mid=renderer.renderOffscreenWarp(frame,dpi);frame.workbenchPageMix=1.f;CHECK(mid.bgra!=renderer.renderOffscreenWarp(frame,dpi).bgra);capture(L"transition_"+std::to_wstring(dpi),mid);}
+        }
+        for(size_t i=0;i<pageFrames.size();++i)for(size_t j=i+1;j<pageFrames.size();++j)CHECK(pageFrames[i]!=pageFrames[j]);
+    }
+    // 旧浅色材质已归并深色外壳，首页和速记仍需保留可读的浅色文字。
+    const auto countInk = [](const OffscreenPixelBuffer& shot, const Box& region, UINT dpi, auto matches) {
+        const float scale = static_cast<float>(dpi) / 96.f;
+        const auto left = static_cast<UINT>(std::floor(region.left * scale));
+        const auto topPixel = static_cast<UINT>(std::floor(region.top * scale));
+        const auto right = std::min(shot.width, static_cast<UINT>(std::ceil((region.left + region.width) * scale)));
+        const auto bottomPixel = std::min(shot.height, static_cast<UINT>(std::ceil((region.top + region.height) * scale)));
+        size_t count = 0;
+        for (UINT y = topPixel; y < bottomPixel; ++y) {
+            for (UINT x = left; x < right; ++x) {
+                const size_t offset = (static_cast<size_t>(y) * shot.width + x) * 4u;
+                if (matches(shot.bgra[offset + 2u], shot.bgra[offset + 1u], shot.bgra[offset], shot.bgra[offset + 3u])) ++count;
+            }
+        }
+        return count;
+    };
+    const auto brightText = [](uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
+        return alpha >= 180u && r >= 170u && g >= 170u && b >= 170u;
+    };
+    for (UINT dpi : {96u, 144u, 192u}) {
+        for (const auto page : {WorkbenchPage::home, WorkbenchPage::quota}) {
+            act->workbench = snapshot;
+            act->islandMaterial = L"SolidLight";
+            Frame sample{};
+            sample.activity = act; sample.live = live; sample.workbenchOpen = true; sample.workbenchView.page = page;
+            sample.width = WorkbenchLayout::widthFor(page); sample.height = WorkbenchLayout::heightFor(page);
+            sample.radius = WorkbenchLayout::bodyRadius;
+            sample.posY = top;
+            sample.playing = false;
+            const auto shot = renderer.renderOffscreenWarp(sample, dpi);
+            const float shellLeft = (canvasWidth - sample.width) * .5f;
+            const auto visibleRegion = [&](Box box) { box.left += shellLeft; box.top += sample.posY; return box; };
+            if (page == WorkbenchPage::home) {
+                CHECK(countInk(shot, visibleRegion(WorkbenchLayout::homeMusicTitle()), dpi, brightText) > 10u);
+                CHECK(countInk(shot, visibleRegion(WorkbenchLayout::homeMonth(sample.workbenchView)), dpi, brightText) > 10u);
+                CHECK(countInk(shot, visibleRegion(WorkbenchLayout::audioRow(0u, sample.workbenchView)), dpi, brightText) > 10u);
+            } else {
+                CHECK(countInk(shot, visibleRegion(WorkbenchLayout::quotaLabel), dpi, brightText) > 10u);
+                CHECK(countInk(shot, visibleRegion(WorkbenchLayout::quotaSettingsButton), dpi, brightText) > 10u);
+            }
+            capture(std::wstring(L"solid_light_") + (page == WorkbenchPage::home ? L"home_" : L"quota_") + std::to_wstring(dpi), shot);
+        }
+        act->islandMaterial = L"SmokedCrystal";
+        Frame sample{}; sample.activity = act; sample.live = live; sample.workbenchOpen = true;
+        sample.width = WorkbenchLayout::homeWidth; sample.height = WorkbenchLayout::homeHeight; sample.radius = WorkbenchLayout::bodyRadius; sample.posY = top;
+        sample.highContrast = true; sample.hcWindowBg = 0x000000u; sample.hcWindowText = 0xff00ffu; sample.hcHighlight = 0x00ffffu;
+        const auto shot = renderer.renderOffscreenWarp(sample, dpi);
+        const auto visibleRegion = [&](Box box) { box.left += (canvasWidth - sample.width) * .5f; box.top += sample.posY; return box; };
+        const auto textInk = [](uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) { return alpha >= 180u && r > 120u && b > 120u && g < 80u; };
+        const auto accentInk = [](uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) { return alpha >= 100u && g > 100u && b > 100u && r < 80u; };
+        const auto cpu = WorkbenchLayout::cpuBox(sample.workbenchView), memory = WorkbenchLayout::memoryBox(sample.workbenchView);
+        CHECK(countInk(shot, visibleRegion(WorkbenchLayout::systemValue(cpu)), dpi, textInk) > 5u);
+        CHECK(countInk(shot, visibleRegion(WorkbenchLayout::systemValue(memory)), dpi, textInk) > 5u);
+        CHECK(countInk(shot, visibleRegion(WorkbenchLayout::systemIcon(cpu)), dpi, accentInk) > 5u);
+        CHECK(countInk(shot, visibleRegion(WorkbenchLayout::systemIcon(memory)), dpi, accentInk) > 5u);
+        CHECK(countInk(shot, visibleRegion({cpu.left, cpu.top + 30.f, cpu.width, cpu.height - 30.f}), dpi, accentInk) > 5u);
+        CHECK(countInk(shot, visibleRegion({memory.left, memory.top + 30.f, memory.width, memory.height - 30.f}), dpi, accentInk) > 5u);
+        capture(L"system_contrast_" + std::to_wstring(dpi), shot);
+    }
+#ifdef DOTISLE_HAS_SKIA
+    Frame frame{};frame.activity=act;frame.live=live;frame.workbenchOpen=true;
+    skia_island::RenderedLayer layer;CHECK(skia_island::renderWorkbench(frame,1.f,layer));
+    const auto signature=skia_island::hashWorkbench(frame,1.f);frame.age=frame.steadyTime=1000.f;CHECK(skia_island::hashWorkbench(frame,1.f)==signature);
+    frame.workbenchView.page=WorkbenchPage::quota;CHECK(skia_island::hashWorkbench(frame,1.f)!=signature);
+    const auto quotaHash0=skia_island::hashWorkbench(frame,1.f);
+    frame.workbenchView.quotaIndex=1u;CHECK(skia_island::hashWorkbench(frame,1.f)!=quotaHash0);
+    frame.workbenchView.quotaIndex=0u;
+    frame.pressed=Control::seek;frame.progress=.9f;CHECK(workbench_ui::musicProgress(frame)==.9f);frame.pressed=Control::none;CHECK(workbench_ui::musicProgress(frame)==.4f);
+    frame.workbenchView.page=WorkbenchPage::home;frame.workbenchPageMix=.5f;CHECK(skia_island::hashWorkbench(frame,1.f)!=signature);
+    frame.workbenchPageMix=1.f;const auto memHashBefore=skia_island::hashWorkbench(frame,1.f);
+    act->workbench->memHistory.push_back(82);CHECK(skia_island::hashWorkbench(frame,1.f)!=memHashBefore);act->workbench->memHistory.pop_back();
+    frame.workbenchView.page=WorkbenchPage::calendar;frame.workbenchPageMix=1.f;
+    const auto calendarHash=skia_island::hashWorkbench(frame,1.f);live->position+=1.;
+    CHECK(skia_island::hashWorkbench(frame,1.f)==calendarHash);
+    frame.workbenchView.page=WorkbenchPage::todos;const auto todosHash=skia_island::hashWorkbench(frame,1.f);
+    act->workbench->todos.push_back({L"new",L"新增",L""});CHECK(skia_island::hashWorkbench(frame,1.f)!=todosHash);
+    // 首页显示整秒已播与剩余时间，即使轨道不可拖动或同比例变化也必须刷新。
+    frame.workbenchView.page = WorkbenchPage::home;
+    live->canSeek = false; live->position = 10.1; live->duration = 100.1;
+    const auto noSeekHash = skia_island::hashWorkbench(frame, 1.f);
+    live->position = 10.9; live->duration = 100.9;
+    CHECK(skia_island::hashWorkbench(frame, 1.f) == noSeekHash);
+    live->position = 11.1; live->duration = 100.1;
+    CHECK(skia_island::hashWorkbench(frame, 1.f) != noSeekHash);
+    live->position = 10.1; live->duration = 101.1;
+    CHECK(skia_island::hashWorkbench(frame, 1.f) != noSeekHash);
+    live->canSeek = true; live->position = 60.; live->duration = 120.;
+    const auto ratioHash = skia_island::hashWorkbench(frame, 1.f);
+    live->position = 90.; live->duration = 180.;
+    CHECK(workbench_ui::musicProgress(frame) == .5f);
+    CHECK(skia_island::hashWorkbench(frame, 1.f) != ratioHash);
+    live->canSeek = false; live->position = std::numeric_limits<double>::quiet_NaN(); live->duration = std::numeric_limits<double>::infinity();
+    const auto invalidClockHash = skia_island::hashWorkbench(frame, 1.f);
+    live->position = live->duration = 0.; CHECK(skia_island::hashWorkbench(frame, 1.f) == invalidClockHash);
+    frame.layoutPreview=true;CHECK(!skia_island::renderWorkbench(frame,1.f,layer));frame.layoutPreview=false;act->enabled=false;CHECK(!skia_island::renderWorkbench(frame,1.f,layer));
+    act->enabled=true;act->workbench.reset();CHECK(!skia_island::renderWorkbench(frame,1.f,layer));
+#endif
+    ++g_passed;
+}
+
+// 工作台的截图使用明确的测试数据，验证真实 WARP 管线和面板原始 DIP 热区。
+// 只比较控件状态引起的局部像素差。即使背景和微条都已画出，漏画或裁掉控件仍须失败。
+ControlCenter changedControlCenter(const island::OffscreenPixelBuffer& before, const island::OffscreenPixelBuffer& after,
+                                   const island::Box& shell, const island::CardFit& fit, const island::Box& box) {
+    constexpr float dpiScale = 1.5f;
+    const float left = (shell.left + fit.left + box.left * fit.scale) * dpiScale;
+    const float upper = (shell.top + fit.top + box.top * fit.scale) * dpiScale;
+    const float right = left + box.width * fit.scale * dpiScale;
+    const float lower = upper + box.height * fit.scale * dpiScale;
+    CHECK(before.usingWarp && after.usingWarp && !before.bgra.empty());
+    CHECK(before.width == after.width && before.height == after.height);
+    CHECK(before.bgra.size() == static_cast<size_t>(before.width) * before.height * 4u);
+    CHECK(after.bgra.size() == before.bgra.size());
+    CHECK(left >= 0.f && upper >= 0.f && right <= before.width && lower <= before.height);
+    double weightedX = 0.0, weightedY = 0.0, weight = 0.0;
+    for (auto y = static_cast<uint32_t>(upper); y < lower; ++y) {
+        for (auto x = static_cast<uint32_t>(left); x < right; ++x) {
+            const size_t offset = (static_cast<size_t>(y) * before.width + x) * 4u;
+            const int delta = std::abs(int(before.bgra[offset + 1]) - int(after.bgra[offset + 1]));
+            if (delta < 8) continue;
+            weightedX += (x + 0.5) * delta;
+            weightedY += (y + 0.5) * delta;
+            weight += delta;
+        }
+    }
+    if (weight < 200.) std::fprintf(stderr, "控件像素差不足，取样区域 %.1f %.1f %.1f %.1f，差值 %.1f\n", left, upper, right, lower, weight);
+    CHECK(weight >= 200.);
+    return {static_cast<float>(weightedX / weight / dpiScale), static_cast<float>(weightedY / weight / dpiScale)};
+}
+
+void testExpandedDockControls() {
+    using namespace island;
+    Renderer renderer;
+    wchar_t capDir[MAX_PATH]{};
+    const DWORD pathLength = GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_DIR", capDir, ARRAYSIZE(capDir));
+    const auto capture = [&](const std::wstring& name, const OffscreenPixelBuffer& pixels) {
+        if (pathLength && pathLength < ARRAYSIZE(capDir)) saveBgraPng(std::wstring(capDir) + L"\\" + name + L".png", pixels);
+    };
+    for (const std::wstring dock : {L"Side", L"Taskbar"}) {
+        auto act = makeActivityForCard(Card::music, dock);
+        wp::PixelRegion focus{};
+        auto frame = makeFrameForMode(act, dock, focus);
+        auto live = std::make_shared<Playback>(*frame.live);
+        live->key = L"dock-track";
+        live->canSeek = true;
+        frame.live = live;
+        const auto draw = [&](const Frame& f) {
+            return f.sideDock ? renderer.renderOffscreenWarp(f, 144u, sidedock::kCanvasWidth, sidedock::kCanvasHeight)
+                              : renderer.renderOffscreenWarp(f, 144u, taskbarCanvasWidth, taskbarCanvasHeight);
+        };
+        for (const auto mode : {MusicCardMode::PlayerOnly, MusicCardMode::Split, MusicCardMode::LyricsOnly}) {
+            const float w = MusicLayout::expandedWidthFor(mode), h = MusicLayout::expandedHeightFor(mode);
+            act->musicCardMode = musicCardModeKey(mode);
+            frame.musicCardMode = mode;
+            frame.width = w;
+            frame.height = h;
+            const auto placement = sidedock::computePlacement({0, 0, 1920, 1080}, true, 0.65, 168.f, w, h, 1.5);
+            frame.sideRight = true;
+            frame.sideCapsule = placement.capsule;
+            frame.sideCard = placement.card;
+            const auto task = computeTaskbarGeometry({}, false, 340.f, w, h);
+            frame.taskbarCapsule = task.capsule;
+            frame.taskbarCard = task.card;
+            const MusicLayout layout(w, 1.5f, mode);
+            const Box sw = MusicLayout::modeSwitchBox(w);
+            const auto& play = layout.buttons[mode == MusicCardMode::LyricsOnly ? 1 : 2];
+            for (bool moving : {false, true}) {
+                frame.sideExpandMix = moving ? 0.72f : 1.f;
+                frame.sideMorphBox = moving ? Box{placement.card.left + w * 0.28f, placement.card.top + 6.f, w * 0.72f, h - 6.f}
+                                            : placement.card;
+                frame.prevMusicCardMode = moving && frame.taskbar ? nextMusicCardMode(nextMusicCardMode(mode)) : mode;
+                frame.musicModeMix = moving && frame.taskbar ? 0.6f : 1.f;
+                frame.lyricsHoverMix = 1.f;
+                const Box& shell = frame.sideDock ? frame.sideMorphBox : frame.taskbarCard;
+                const auto fit = MusicLayout::fit(shell.width, shell.height, mode, frame.musicModeMix);
+                const auto base = draw(frame);
+                const std::wstring name = L"island_" + dock + L"_" + act->musicCardMode;
+                capture(name + (moving ? L"_moving" : L""), base);
+                auto changed = frame;
+                changed.hover = Control::musicModeSwitch;
+                changed.playing = false;
+                changed.progress = 0.85f;
+                const auto other = draw(changed);
+                const auto hit = [&](const Box& box) {
+                    const auto pos = changedControlCenter(base, other, shell, fit, box);
+                    return layout.hit(fit.localX(pos.x - shell.left), fit.localY(pos.y - shell.top), frame.lyricsHoverMix);
+                };
+                CHECK(hit(sw) == Control::musicModeSwitch);
+                const Box playBox{play.center - 13.f, layout.row - 13.f, 26.f, 26.f};
+                CHECK(hit(playBox) == Control::play);
+                if (layout.hasRail) {
+                    CHECK(hit({layout.railLeft + layout.railWidth * 0.55f, layout.railY - 4.f,
+                               layout.railWidth * 0.2f, 8.f}) == Control::seek);
+                } else if (!moving) {
+                    auto resting = frame;
+                    resting.lyricsHoverMix = 0.f;
+                    const auto lyrics = draw(resting);
+                    capture(name + L"_resting", lyrics);
+                    changedControlCenter(lyrics, base, shell, fit, sw);
+                    changedControlCenter(lyrics, base, shell, fit, playBox);
+                    // 悬停半程时上一曲向中心移动，按钮右缘应随浮层一起接受点击。
+                    const auto& previous = layout.buttons[0];
+                    const float edge = previous.center + previous.size * 0.5f + 0.5f;
+                    CHECK(layout.hit(edge, layout.row, 1.f) == Control::surface);
+                    CHECK(layout.hit(edge, layout.row, 0.5f) == Control::previous);
+                }
+                if (moving && frame.taskbar) {
+                    // 切换前半程由旧模式承载内容，中点两层同时可见，不能出现空壳。
+                    auto transition = frame;
+                    const auto previous = transition.prevMusicCardMode;
+                    const float oldWidth = MusicLayout::expandedWidthFor(previous);
+                    const MusicLayout oldLayout(oldWidth, 1.5f, previous);
+                    for (float mix : {0.f, 0.5f}) {
+                        transition.musicModeMix = mix;
+                        const auto oldFit = MusicLayout::fit(shell.width, shell.height, previous, mix, true);
+                        const auto normal = draw(transition);
+                        auto hot = transition;
+                        hot.hover = Control::musicModeSwitch;
+                        const auto pos = changedControlCenter(normal, draw(hot), shell, oldFit, MusicLayout::modeSwitchBox(oldWidth));
+                        CHECK(oldLayout.hit(oldFit.localX(pos.x - shell.left), oldFit.localY(pos.y - shell.top)) == Control::musicModeSwitch);
+                    }
+                }
+            }
+        }
+        if (frame.sideDock) {
+            act->panel.emplace();
+            const Box playBox{326.f, 98.f, 52.f, 52.f};
+            act->panel->boxes[36] = playBox;
+            frame.sideCard = {10.f, 32.f, ActivityLayout::width, ActivityLayout::height};
+            frame.sideRight = false;
+            frame.sideMorphBox = {7.f, 32.f, 286.f, 168.f};
+            const auto fit = CardFit::centered(286.f, 168.f, ActivityLayout::width, ActivityLayout::height);
+            const auto playing = draw(frame);
+            frame.playing = false;
+            const auto pos = changedControlCenter(playing, draw(frame), frame.sideMorphBox, fit, playBox);
+            CHECK(panelHit(*act->panel, fit.localX(pos.x - frame.sideMorphBox.left),
+                           fit.localY(pos.y - frame.sideMorphBox.top)) == Control::play);
+        }
+    }
+    ++g_passed;
+}
+
+void testExpandedFitContinuity() {
+    using namespace island;
+    Renderer renderer;
+    wp::PixelRegion focus{};
+    auto act = makeActivityForCard(Card::music, L"Top");
+    auto frame = makeFrameForMode(act, L"Top", focus);
+    frame.height = MusicLayout::expandedHeight;
+    const auto center = [&](float deficit) {
+        frame.width = MusicLayout::expandedWidth - deficit;
+        const Box shell{(canvasWidth - frame.width) * 0.5f, frame.posY, frame.width, frame.height};
+        const auto fit = MusicLayout::fit(frame.width, frame.height, frame.musicCardMode, 1.f);
+        const auto base = renderer.renderOffscreenWarp(frame, 144u);
+        auto hover = frame;
+        hover.hover = Control::musicModeSwitch;
+        return changedControlCenter(base, renderer.renderOffscreenWarp(hover, 144u), shell, fit,
+            MusicLayout::modeSwitchBox(MusicLayout::expandedWidth));
+    };
+    // 跨过原先 2.5 DIP 的分支时，按钮中心应随壳体连续移动。
+    const auto before = center(2.55f);
+    const auto after = center(2.45f);
+    CHECK(std::hypot(before.x - after.x, before.y - after.y) < 0.35f);
+    ++g_passed;
+}
+
 void testDualPaneLiquidGlassMusicCard() {
     auto act = makeActivityForCard(island::Card::music, L"Top");
     act->islandMaterial = L"LightField";
@@ -996,99 +1469,12 @@ void testDualPaneLiquidGlassMusicCard() {
     CHECK(res.cornersTransparent);
 
     wchar_t capturePath[MAX_PATH]{};
-    if (GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_PATH", capturePath, ARRAYSIZE(capturePath)) > 0) {
-        // 将透明 BGRA 灵动岛实机像素合成在深空流体壁纸上，导出高清 PNG 供视觉核验
-        std::vector<uint8_t> comp(out.bgra.size(), 255u);
-        for (uint32_t y = 0; y < out.height; ++y) {
-            const float v = static_cast<float>(y) / static_cast<float>(std::max(1u, out.height - 1u));
-            for (uint32_t x = 0; x < out.width; ++x) {
-                const float u = static_cast<float>(x) / static_cast<float>(std::max(1u, out.width - 1u));
-                const float g1 = std::exp(-((u - 0.25f) * (u - 0.25f) * 5.0f + (v - 0.25f) * (v - 0.25f) * 3.0f));
-                const float g2 = std::exp(-((u - 0.78f) * (u - 0.78f) * 5.0f + (v - 0.72f) * (v - 0.72f) * 3.0f));
-                const float bgR = std::clamp(0.08f + 0.16f * g1 + 0.24f * g2, 0.f, 1.f) * 255.f;
-                const float bgG = std::clamp(0.11f + 0.22f * g1 + 0.17f * g2, 0.f, 1.f) * 255.f;
-                const float bgB = std::clamp(0.17f + 0.30f * g1 + 0.14f * g2, 0.f, 1.f) * 255.f;
-                const std::size_t idx = (static_cast<std::size_t>(y) * out.width + x) * 4u;
-                const float sa = static_cast<float>(out.bgra[idx + 3]) / 255.f;
-                // out.bgra 为预乘 BGRA
-                comp[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 0]) + bgB * (1.f - sa), 0.f, 255.f));
-                comp[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 1]) + bgG * (1.f - sa), 0.f, 255.f));
-                comp[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 2]) + bgR * (1.f - sa), 0.f, 255.f));
-                comp[idx + 3] = 255u;
-            }
-        }
-        IWICImagingFactory* wic = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic) {
-            IWICStream* stream = nullptr;
-            IWICBitmapEncoder* enc = nullptr;
-            IWICBitmapFrameEncode* frameEnc = nullptr;
-            if (SUCCEEDED(wic->CreateStream(&stream)) && stream &&
-                SUCCEEDED(stream->InitializeFromFilename(capturePath, GENERIC_WRITE)) &&
-                SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc &&
-                SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
-                SUCCEEDED(enc->CreateNewFrame(&frameEnc, nullptr)) && frameEnc &&
-                SUCCEEDED(frameEnc->Initialize(nullptr))) {
-                frameEnc->SetSize(out.width, out.height);
-                WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-                frameEnc->SetPixelFormat(&fmt);
-                frameEnc->WritePixels(out.height, out.width * 4u, static_cast<UINT>(comp.size()), comp.data());
-                frameEnc->Commit();
-                enc->Commit();
-            }
-            if (frameEnc) frameEnc->Release();
-            if (enc) enc->Release();
-            if (stream) stream->Release();
-            wic->Release();
-        }
-    }
+    const DWORD captureLength = GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_PATH", capturePath, ARRAYSIZE(capturePath));
+    if (captureLength && captureLength < ARRAYSIZE(capturePath)) saveBgraPng(capturePath, out);
 
     // 若指定 DOTISLE_ISLAND_CAPTURE_DIR，则额外真机 WARP 实拍全部 6 类 Skia+Yoga 展开活动卡与常驻胶囊长条
     wchar_t capDir[MAX_PATH]{};
     if (GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_DIR", capDir, ARRAYSIZE(capDir)) > 0) {
-        auto saveBgraPng = [](const std::wstring& path, const island::OffscreenPixelBuffer& buf) {
-            std::vector<uint8_t> comp(buf.bgra.size(), 255u);
-            for (uint32_t y = 0; y < buf.height; ++y) {
-                const float v = static_cast<float>(y) / static_cast<float>(std::max(1u, buf.height - 1u));
-                for (uint32_t x = 0; x < buf.width; ++x) {
-                    const float u = static_cast<float>(x) / static_cast<float>(std::max(1u, buf.width - 1u));
-                    const float g1 = std::exp(-((u - 0.25f) * (u - 0.25f) * 5.0f + (v - 0.25f) * (v - 0.25f) * 3.0f));
-                    const float g2 = std::exp(-((u - 0.78f) * (u - 0.78f) * 5.0f + (v - 0.72f) * (v - 0.72f) * 3.0f));
-                    const float bgR = std::clamp(0.08f + 0.16f * g1 + 0.24f * g2, 0.f, 1.f) * 255.f;
-                    const float bgG = std::clamp(0.11f + 0.22f * g1 + 0.17f * g2, 0.f, 1.f) * 255.f;
-                    const float bgB = std::clamp(0.17f + 0.30f * g1 + 0.14f * g2, 0.f, 1.f) * 255.f;
-                    const std::size_t idx = (static_cast<std::size_t>(y) * buf.width + x) * 4u;
-                    const float sa = static_cast<float>(buf.bgra[idx + 3]) / 255.f;
-                    comp[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 0]) + bgB * (1.f - sa), 0.f, 255.f));
-                    comp[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 1]) + bgG * (1.f - sa), 0.f, 255.f));
-                    comp[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 2]) + bgR * (1.f - sa), 0.f, 255.f));
-                    comp[idx + 3] = 255u;
-                }
-            }
-            IWICImagingFactory* wic = nullptr;
-            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic) {
-                IWICStream* stream = nullptr;
-                IWICBitmapEncoder* enc = nullptr;
-                IWICBitmapFrameEncode* frameEnc = nullptr;
-                if (SUCCEEDED(wic->CreateStream(&stream)) && stream &&
-                    SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
-                    SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc &&
-                    SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
-                    SUCCEEDED(enc->CreateNewFrame(&frameEnc, nullptr)) && frameEnc &&
-                    SUCCEEDED(frameEnc->Initialize(nullptr))) {
-                    frameEnc->SetSize(buf.width, buf.height);
-                    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-                    frameEnc->SetPixelFormat(&fmt);
-                    frameEnc->WritePixels(buf.height, buf.width * 4u, static_cast<UINT>(comp.size()), comp.data());
-                    frameEnc->Commit();
-                    enc->Commit();
-                }
-                if (frameEnc) frameEnc->Release();
-                if (enc) enc->Release();
-                if (stream) stream->Release();
-                wic->Release();
-            }
-        };
-
         const std::wstring dir(capDir);
         island::Renderer capRenderer;
         // 实拍音乐展开卡全部三种模式（并列 / 纯歌词静止 / 纯歌词悬停三大金刚 / 纯播放器）及纯白网页凝光对照
@@ -1360,6 +1746,9 @@ int main() {
     testSkiaIslandFontHotReload();
 #endif
     testWarpOffscreenCardAndDockMatrix();
+    testWorkbenchGeometryAndWarp();
+    testExpandedDockControls();
+    testExpandedFitContinuity();
     testWarpMotionFrames();
     testLyricTransitions();
     testLyricParticles();

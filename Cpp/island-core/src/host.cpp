@@ -26,12 +26,14 @@
 #include "media_hit_guard_core.h"
 #include "expanded_card_dispatch_core.h"
 #include "frame_pacing_core.h"
+#include "workbench_input.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
 #include <d2d1.h>
 #include <psapi.h>
 #include <windowsx.h>
+#include <commctrl.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <wtsapi32.h>
@@ -341,7 +343,36 @@ bool detectTaskbarSnap(POINT cursor, HMONITOR mon, float scale, double& outPosPc
     return false;
 }
 
+static std::optional<accessibility::SemanticTree> workbenchSurfaceTree(
+    Host* owner, HWND window, UINT dpi, Box panel, Box entry, bool visible);
+
+// 仅可见主卡、浮条和圆钮拦截输入；透明分隔与导航两侧按真实盒放行。
+static void applyWorkbenchRegion(HWND window, UINT dpi, Box panel, WorkbenchPage page, std::optional<Box> capsule,
+    std::vector<Box>& cachedBoxes, UINT& cachedDpi, WindowRegionKey& legacyCache) {
+    auto boxes = accessibility::workbenchSurfaceBoxes(panel, page);
+    if (capsule) boxes.push_back(*capsule);
+    boxes.push_back({static_cast<float>(page),0.f,0.f,0.f});
+    if (boxes == cachedBoxes && dpi == cachedDpi) return;
+    const float scale = render_lifecycle::dpiScale(dpi);
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (!region) return;
+    for (const auto& contour : accessibility::workbenchSurfaceContours(panel, page)) {
+        std::vector<POINT> points; points.reserve(contour.size());
+        for (const auto& point : contour) points.push_back({static_cast<LONG>(std::lround(point.x * scale)), static_cast<LONG>(std::lround(point.y * scale))});
+        HRGN part = CreatePolygonRgn(points.data(), static_cast<int>(points.size()), WINDING);
+        if (part) { CombineRgn(region, region, part, RGN_OR); DeleteObject(part); }
+    }
+    if (capsule) {
+        HRGN part = CreateRectRgn(static_cast<int>(std::floor(capsule->left * scale)), static_cast<int>(std::floor(capsule->top * scale)),
+            static_cast<int>(std::ceil((capsule->left + capsule->width) * scale)), static_cast<int>(std::ceil((capsule->top + capsule->height) * scale)));
+        if (part) { CombineRgn(region, region, part, RGN_OR); DeleteObject(part); }
+    }
+    if (SetWindowRgn(window, region, TRUE)) { cachedBoxes = std::move(boxes); cachedDpi = dpi; legacyCache = {}; }
+    else DeleteObject(region);
+}
+
 struct TaskbarHost {
+    render_lifecycle::MusicVisibility visibility;
     HWND window{};
     Renderer renderer;
     UINT dpi = 96;
@@ -350,7 +381,6 @@ struct TaskbarHost {
     Clock::time_point hoverEnterAt{};
     bool expanded = false;
     bool topDocked = false;
-    bool regionExpanded = false;
     bool hasCursor = false;
     float cursorX = 0.f, cursorY = 0.f;
     bool dragging = false;
@@ -359,7 +389,6 @@ struct TaskbarHost {
     HMONITOR lastMonitor{};
     double livePosPct = 50.0;
     WindowRegionKey regionCache{};
-    Box lastCapsule{};
     TaskbarGeometry geom{};
     std::optional<TaskbarProbe> probe;
     Control hover = Control::none;
@@ -373,6 +402,11 @@ struct TaskbarHost {
     accessibility::KeyboardNavigationState keyboardNav;
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
     Host* owner{};
+    Box workbenchEntry{};
+    bool workbenchOpen = false;
+    WorkbenchPage workbenchPage = WorkbenchPage::home;
+    std::vector<Box> workbenchRegionBoxes;
+    UINT workbenchRegionDpi = 0;
 
     void clear(bool destroy = false) {
         if (window) {
@@ -391,14 +425,16 @@ struct TaskbarHost {
                 window = nullptr;
             } else renderer.PauseRenderer();
         }
-        hovered = hoverEntering = expanded = topDocked = regionExpanded = hasCursor = dragging = false;
+        hovered = hoverEntering = expanded = topDocked = hasCursor = dragging = false;
         needsRendererRebuild = false;
         presentation.onCleared();
+        visibility = {};
         regionCache = {};
+        workbenchRegionBoxes.clear();
+        workbenchRegionDpi = 0;
         hover = pressed = Control::none;
         shelfPress.reset();
         probe.reset();
-        lastCapsule = {};
     }
 
     void presentWindow() {
@@ -411,6 +447,11 @@ struct TaskbarHost {
 
     void updateInputRegion(bool isExpanded) {
         if (!window) return;
+        if (workbenchOpen && isExpanded) {
+            applyWorkbenchRegion(window, dpi, geom.card, workbenchPage, geom.capsule, workbenchRegionBoxes, workbenchRegionDpi, regionCache);
+            return;
+        }
+        workbenchRegionBoxes.clear();
         constexpr int guard = 2;
         // 费茨定律修复：底部任务栏命中区下沿延伸至任务栏最底边 0px（顶部任务栏上沿延伸至 0px）
         const Box hitCapsule = geom.capsuleHit.width > 0.f ? geom.capsuleHit : geom.capsule;
@@ -442,13 +483,13 @@ struct TaskbarHost {
             key.d2 = 0;
         }
         applyWindowRegion(window, key, regionCache);
-        regionExpanded = isExpanded;
-        lastCapsule = geom.capsule;
     }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
 
     accessibility::SemanticTree buildSurfaceTree(const std::wstring& summary) const {
+        if (auto tree = workbenchSurfaceTree(owner, window, dpi, expanded ? geom.card : Box{}, workbenchEntry,
+                window && IsWindowVisible(window) != FALSE)) return *tree;
         accessibility::NativeSurfaceDescriptor desc{};
         desc.kind = accessibility::NativeSurfaceKind::TaskbarBar;
         desc.visible = window && IsWindowVisible(window) != FALSE;
@@ -480,6 +521,7 @@ struct TaskbarHost {
     mm_runtime::TaskbarPlacementStatus syncPlacement(
         const Display& screen,
         const Activity& card,
+        MusicCardMode musicMode,
         const std::optional<TaskbarProbe>& existingProbe,
         uint64_t nowMs) {
         probe = existingProbe;
@@ -498,9 +540,9 @@ struct TaskbarHost {
         // 通知弹窗恒定由顶部主岛独立弹出，任务栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
-        const float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
-        const float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
+        const bool workbench = workbenchOpen && expanded;
+        const float cardW = workbench ? std::min(680.f, WorkbenchLayout::widthFor(workbenchPage)) : musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
+        const float cardH = workbench ? cardW * WorkbenchLayout::heightFor(workbenchPage) / WorkbenchLayout::widthFor(workbenchPage) : musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
 
         if (probe && mm_runtime::isTaskbarHostSupported(true, probe->edge, probe->isRevealStrip)) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
@@ -552,16 +594,17 @@ struct TaskbarHost {
             presentation.onRendererReset();
             renderer.SuspendRenderer();
             renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
-            updateInputRegion(expanded);
         }
         const UINT showFlag = presentation.shouldShowDuringSync() ? SWP_SHOWWINDOW : 0u;
         SetWindowPos(window, HWND_TOPMOST, winX, winY, winW, winH, SWP_NOACTIVATE | showFlag);
-        if (lastCapsule != geom.capsule || regionExpanded != expanded || !regionCache.valid) updateInputRegion(expanded);
+        // 胶囊原地不动时卡片也可能换尺寸，由像素区域缓存同时比较两块矩形。
+        updateInputRegion(expanded);
         return mm_runtime::TaskbarPlacementStatus::Mounted;
     }
 };
 
 struct SideDockHost {
+    render_lifecycle::MusicVisibility visibility;
     HWND window{};
     Renderer renderer;
     UINT dpi = 96;
@@ -601,6 +644,11 @@ struct SideDockHost {
     accessibility::KeyboardNavigationState keyboardNav;
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
     Host* owner{};
+    Box workbenchEntry{};
+    bool workbenchOpen = false;
+    WorkbenchPage workbenchPage = WorkbenchPage::home;
+    std::vector<Box> workbenchRegionBoxes;
+    UINT workbenchRegionDpi = 0;
 
     void clear(bool destroy = false) {
         if (window) {
@@ -622,11 +670,14 @@ struct SideDockHost {
         hovered = hoverEntering = hoverLeaving = expanded = regionExpanded = dragging = hasCursor = springsSeeded = false;
         needsRendererRebuild = false;
         presentation.onCleared();
+        visibility = {};
         idleTiles.clear();
         idleTiles.shrink_to_fit();
         expandSpring = Spring{0.0};
         hideSpring = Spring{0.0};
         regionCache = {};
+        workbenchRegionBoxes.clear();
+        workbenchRegionDpi = 0;
         lastRegionBox = {};
         lastRegionPreviewOnly = false;
         hover = pressed = Control::none;
@@ -643,6 +694,14 @@ struct SideDockHost {
 
     void updateInputRegion(const Box& activeBox, bool previewOnly) {
         if (!window) return;
+        if (workbenchOpen && expanded && !previewOnly) {
+            lastRegionBox = activeBox;
+            lastRegionPreviewOnly = false;
+            regionExpanded = true;
+            applyWorkbenchRegion(window, dpi, activeBox, workbenchPage, std::nullopt, workbenchRegionBoxes, workbenchRegionDpi, regionCache);
+            return;
+        }
+        workbenchRegionBoxes.clear();
         // DirectComposition 背景透明，HRGN 仅负责鼠标命中边界；留足 14 DIP 外扩并用矩形 HRGN，
         // 严禁 1-bit GDI CreateRoundRectRgn 切到 D2D 抗锯齿圆弧导致阶梯锯齿！
         const Box b = previewOnly ? place.capsule : activeBox;
@@ -666,6 +725,8 @@ struct SideDockHost {
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
 
     accessibility::SemanticTree buildSurfaceTree(const std::wstring& summary) const {
+        if (auto tree = workbenchSurfaceTree(owner, window, dpi, expanded ? lastRegionBox : Box{}, workbenchEntry,
+                window && IsWindowVisible(window) != FALSE)) return *tree;
         accessibility::NativeSurfaceDescriptor desc{};
         desc.kind = accessibility::NativeSurfaceKind::SideDock;
         desc.visible = window && IsWindowVisible(window) != FALSE;
@@ -676,7 +737,7 @@ struct SideDockHost {
             RECT wr{};
             if (GetWindowRect(window, &wr)) {
                 const double s = static_cast<double>(render_lifecycle::dpiScale(dpi));
-                const Box& b = expanded ? place.card : place.capsule;
+                const Box& b = lastRegionBox.width > 0.f ? lastRegionBox : place.capsule;
                 desc.windowBounds = {static_cast<double>(wr.left) + b.left * s,
                                      static_cast<double>(wr.top) + b.top * s,
                                      b.width * s, b.height * s};
@@ -694,7 +755,7 @@ struct SideDockHost {
 
     void ensureUiaHost();
 
-    bool syncPlacement(const Display& screen, const Activity& card, bool previewOnly, bool previewRight, double previewYRatio, float capsuleH, float capsuleW = sidedock::kCapsuleWidth) {
+    bool syncPlacement(const Display& screen, const Activity& card, MusicCardMode musicMode, bool previewOnly, bool previewRight, double previewYRatio, float capsuleH, float capsuleW = sidedock::kCapsuleWidth) {
         // 拖动全程由 WM_MOUSEMOVE 直接 1:1 移动窗口，绝不在这里重算 winY 或 capsule.top，彻底消灭抽帧乱跑！
         if (dragging && !previewOnly && window) return true;
         UINT targetDpi = render_lifecycle::sanitizeDpi(screen.dpi);
@@ -709,10 +770,9 @@ struct SideDockHost {
         // 通知弹窗恒定由顶部主岛独立弹出，侧边栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
-        float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
-        // 音乐三模式展开大卡（并列 560x192 / 纯歌词 464x208 / 纯播放器 356x180）、AI 额度大卡与活动卡与顶部灵动岛 100% 一致
-        float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
+        const bool workbench = workbenchOpen && expanded;
+        const float cardW = workbench ? std::min(560.f, WorkbenchLayout::widthFor(workbenchPage)) : musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
+        const float cardH = workbench ? cardW * WorkbenchLayout::heightFor(workbenchPage) / WorkbenchLayout::widthFor(workbenchPage) : musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
         place = sidedock::computePlacement(work, rightEdge, yRatio, capsuleH, cardW, cardH, scale, capsuleW);
         if (!previewOnly) liveYRatio = place.clampedYRatio;
 
@@ -776,9 +836,6 @@ struct Host {
     Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{}, musicModeSwitchedAt{};
     bool hoverLeaving = false, hoverEntering = false, edgeEntering = false, edgeLeaving = false, edgeRevealed = false, regionStrip = false;
     std::optional<MusicCardMode> localMusicModeOverride;
-    MusicCardMode lastMusicMode = MusicCardMode::Split;
-    MusicCardMode prevMusicMode = MusicCardMode::Split;
-    bool musicModeAnimActive = false;
 
     MusicCardMode activeMusicCardMode(const Activity& card) const noexcept {
         if (localMusicModeOverride.has_value()) return *localMusicModeOverride;
@@ -788,19 +845,69 @@ struct Host {
     void cycleMusicCardMode() {
         const MusicCardMode cur = frame.activity ? activeMusicCardMode(*frame.activity) : frame.musicCardMode;
         const MusicCardMode next = nextMusicCardMode(cur);
-        prevMusicMode = cur;
-        lastMusicMode = next;
         localMusicModeOverride = next;
-        musicModeSwitchedAt = Clock::now();
-        musicModeAnimActive = true;
-        frame.prevMusicCardMode = cur;
-        frame.musicCardMode = next;
-        frame.musicModeMix = 0.f;
-        opening = true;
         dirty = true;
         activity = Clock::now();
         settings.send(L"musicCardMode", musicCardModeKey(next));
         SetEvent(settings.wake.value);
+    }
+
+    // 所有宿主复制帧之前只推进一次，主岛暂停时仍使用当前宿主的悬停和按压状态。
+    bool syncMusicCard(const Activity& card, Clock::time_point now, float dt) {
+        if (localMusicModeOverride == parseMusicCardMode(card.musicCardMode)) localMusicModeOverride.reset();
+        const MusicCardMode mode = activeMusicCardMode(card);
+        const float previousMix = frame.musicModeMix;
+        const float previousHover = frame.lyricsHoverMix;
+        const bool expanded = settings.tier == 2 && !card.panel &&
+            (card.card == Card::music || (card.card == Card::notice && (taskbar.expanded || sideDock.expanded)));
+        const bool animate = expanded && card.animation && !card.persistent.reducedMotion;
+        if (mode != frame.musicCardMode) {
+            frame.prevMusicCardMode = visibleMusicMode();
+            frame.musicCardMode = mode;
+            musicModeSwitchedAt = now;
+            if (expanded) opening = true;
+            dirty = true;
+        }
+        if (animate && frame.prevMusicCardMode != mode) {
+            const float seconds = std::chrono::duration<float>(now - musicModeSwitchedAt).count();
+            frame.musicModeMix = std::clamp(seconds / 0.28f, 0.f, 1.f);
+        } else {
+            frame.musicModeMix = 1.f;
+        }
+        if (frame.musicModeMix == 1.f) frame.prevMusicCardMode = mode;
+
+        const bool lyricsVisible = expanded && (mode == MusicCardMode::LyricsOnly || frame.prevMusicCardMode == MusicCardMode::LyricsOnly);
+        const bool showLyricsControls = lyricsVisible &&
+            (frame.hover != Control::none || frame.pressed != Control::none || keyboardNav.isFocusActive() ||
+             (card.taskbar.enabled && (taskbar.hovered || taskbar.pressed != Control::none)) ||
+             (card.dockMode == L"Side" && (sideDock.hovered || sideDock.pressed != Control::none)));
+        const float target = showLyricsControls ? 1.f : 0.f;
+        if (!animate || !lyricsVisible) {
+            frame.lyricsHoverMix = target;
+        } else if (showLyricsControls) {
+            frame.lyricsHoverMix = std::min(1.f, frame.lyricsHoverMix + dt / 0.18f);
+        } else {
+            frame.lyricsHoverMix = std::max(0.f, frame.lyricsHoverMix - dt / 0.22f);
+        }
+        // 消息可能早于下一帧的定时器到达，收敛后仍须提交一次精确终态。
+        if ((previousMix < 1.f && frame.musicModeMix == 1.f) ||
+            (previousHover != target && frame.lyricsHoverMix == target)) dirty = true;
+        return frame.musicModeMix < 1.f || frame.lyricsHoverMix != target;
+    }
+
+    // 切换中优先命中画面中较清晰的一层。自定义面板和活动卡使用各自的固定设计尺寸。
+    MusicCardMode visibleMusicMode() const noexcept {
+        return frame.musicModeMix < 0.5f ? frame.prevMusicCardMode : frame.musicCardMode;
+    }
+
+    CardFit expandedFit(float w, float h) const noexcept {
+        if (frame.workbenchOpen) return WorkbenchLayout::fit(w, h, frame.workbenchView.page);
+        const auto& card = *frame.activity;
+        if (card.card == Card::music && !card.panel) {
+            const auto mode = visibleMusicMode();
+            return MusicLayout::fit(w, h, mode, frame.musicModeMix, mode != frame.musicCardMode);
+        }
+        return CardFit::centered(w, h, ActivityLayout::widthFor(card.card), ActivityLayout::heightFor(card.card));
     }
     int persistentPageIndex = 0;
     int pendingSwitchDir = 1;
@@ -814,6 +921,7 @@ struct Host {
     WindowRegionKey regionCache{};
     HWND window{};
     Renderer renderer;
+    render_lifecycle::MusicVisibility visibility;
     BottomHint bottom;
     TaskbarHost taskbar;
     SideDockHost sideDock;
@@ -829,6 +937,540 @@ struct Host {
     std::shared_ptr<Media>& media = settings.media;
     MusicPulse musicPulse;
     Frame frame;
+    std::vector<Box> workbenchRegionBoxes;
+    UINT workbenchRegionDpi = 0;
+    WorkbenchInputSession workbenchInput;
+    WorkbenchSeekSession workbenchSeek;
+    HWND workbenchEdit{}, workbenchFocusWindow{}, workbenchPreviousForeground{};
+    WNDPROC workbenchEditProcedure{};
+    HFONT workbenchFont{};
+    HBRUSH workbenchBrush{};
+    int workbenchFontHeight = 0;
+    RECT workbenchEditRect{};
+    bool workbenchComposing = false, workbenchSettingText = false;
+    std::optional<accessibility::SemanticNode> workbenchPressed;
+    HWND workbenchPressedWindow{};
+    std::wstring lastWorkbenchAction;
+    Clock::time_point lastWorkbenchActionAt{};
+    Clock::time_point workbenchPageSwitchedAt{};
+    bool workbenchQuickFocusPending = false;
+    bool workbenchHomeVisible = false;
+    bool workbenchPlacementDirty = false;
+    Clock::time_point workbenchActionMessageUntil{};
+    WorkbenchView workbenchDragView{};
+
+    void syncWorkbenchVisible(bool visible) {
+        if (workbenchHomeVisible == visible) return;
+        if (settings.send(L"workbenchVisible", L"", visible ? 1. : 0.)) workbenchHomeVisible = visible;
+    }
+
+    bool syncWorkbenchPage(Clock::time_point now) {
+        if (!frame.workbenchOpen || frame.workbenchPageMix >= 1.f) return false;
+        const bool animate = frame.activity && frame.activity->animation && !frame.activity->persistent.reducedMotion;
+        const float elapsedSeconds = std::chrono::duration<float>(now - workbenchPageSwitchedAt).count();
+        const float t = animate ? std::clamp(elapsedSeconds / .24f, 0.f, 1.f) : 1.f;
+        frame.workbenchPageMix = 1.f - (1.f - t) * (1.f - t) * (1.f - t);
+        dirty = true;
+        return t < 1.f;
+    }
+
+    void selectWorkbenchPage(WorkbenchPage page, HWND surface) {
+        if (!frame.workbenchOpen || !workbenchAvailable() || workbenchComposing) return;
+        if (frame.workbenchView.page != page) {
+            frame.workbenchActionMessage.clear();
+            syncWorkbenchVisible(false);
+            workbenchPlacementDirty = true;
+            frame.workbenchPreviousPage = frame.workbenchView.page;
+            frame.workbenchView.page = page;
+            frame.workbenchPageMix = frame.activity->animation && !frame.activity->persistent.reducedMotion ? 0.f : 1.f;
+            workbenchPageSwitchedAt = Clock::now();
+            if (workbenchPressedWindow && GetCapture() == workbenchPressedWindow) ReleaseCapture();
+            workbenchPressed.reset(); workbenchPressedWindow = nullptr;
+            workbenchSeek.clear();
+            if (frame.pressed == Control::seek) frame.pressed = Control::none;
+            workbenchQuickFocusPending = false;
+            if (workbenchEdit) {
+                const bool editing = GetFocus() == workbenchEdit;
+                if (editing) SetFocus(surface);
+                destroyWorkbenchEdit();
+            }
+        }
+        syncWorkbenchFrame();
+    }
+
+    void moveWorkbenchTodos(int direction) {
+        if (!frame.activity || !frame.activity->workbench || workbenchComposing) return;
+        const auto total = frame.activity->workbench->todos.size();
+        const unsigned maxOffset = total > WorkbenchLayout::visibleRows
+            ? static_cast<unsigned>(total - WorkbenchLayout::visibleRows) : 0;
+        const unsigned current = std::min(frame.workbenchView.todoOffset, maxOffset);
+        frame.workbenchView.todoOffset = direction < 0 ? (current > 0 ? current - 1 : 0) : std::min(current + 1, maxOffset);
+        syncWorkbenchFrame();
+    }
+
+    void syncWorkbenchFrame() {
+        frame.workbenchDraft = workbenchInput.draft;
+        frame.workbenchMessage = workbenchInput.message;
+        frame.workbenchPending = workbenchInput.pending;
+        frame.workbenchPreviewed = !workbenchInput.token.empty();
+        frame.workbenchEditing = workbenchEdit && GetFocus() == workbenchEdit;
+        frame.workbenchCaretVisible = frame.workbenchEditing;
+        if (workbenchEdit) {
+            DWORD start = 0, end = 0;
+            SendMessageW(workbenchEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+            frame.workbenchSelectionStart = start; frame.workbenchSelectionEnd = end;
+        } else frame.workbenchSelectionStart = frame.workbenchSelectionEnd = 0;
+        dirty = true;
+        if (settings.wake.value) SetEvent(settings.wake.value);
+    }
+
+    bool workbenchAvailable() const {
+        return frame.activity && frame.activity->workbench && frame.activity->enabled &&
+            !manual && !closing && !settings.locked && !powerOrSessionSuspended &&
+            !(settings.fullscreenSuppressed && frame.activity->hideFullscreen);
+    }
+
+    HWND workbenchSurface() const {
+        if (frame.activity && frame.activity->taskbar.enabled) return taskbar.window;
+        if (frame.activity && frame.activity->dockMode == L"Side" && frame.activity->dragToSideDock && !frame.activity->floating) return sideDock.window;
+        return window;
+    }
+
+    Box workbenchPanel(HWND surface) const {
+        if (surface == taskbar.window) return taskbar.geom.card;
+        if (surface == sideDock.window) return sideDock.lastRegionBox;
+        return {(canvasWidth - frame.width) * .5f, frame.posY, frame.width, frame.height};
+    }
+
+    bool workbenchInputAt(HWND surface, float x, float y) const {
+        if (!frame.workbenchOpen || surface != workbenchSurface()) return false;
+        if (accessibility::workbenchSurfaceContains(workbenchPanel(surface), frame.workbenchView.page, x, y)) return true;
+        return surface == taskbar.window && taskbar.geom.capsule.contains(x, y);
+    }
+
+    void workbenchTakeFocus(HWND surface) {
+        if (!surface || !workbenchAvailable()) return;
+        if (workbenchFocusWindow != surface) {
+            HWND foreground = GetForegroundWindow();
+            if (!workbenchFocusWindow && foreground && foreground != surface && foreground != window &&
+                foreground != taskbar.window && foreground != sideDock.window) workbenchPreviousForeground = foreground;
+            workbenchFocusWindow = surface;
+            const LONG_PTR style = GetWindowLongPtrW(surface, GWL_EXSTYLE);
+            SetWindowLongPtrW(surface, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        }
+        SetForegroundWindow(surface);
+        SetFocus(surface);
+    }
+
+    void workbenchReleaseFocus(bool restore) {
+        if (workbenchPressedWindow) {
+            const HWND captured = workbenchPressedWindow;
+            workbenchPressed.reset(); workbenchPressedWindow = nullptr; workbenchSeek.clear();
+            if (frame.pressed == Control::seek) frame.pressed = Control::none;
+            if (GetCapture() == captured) ReleaseCapture();
+        }
+        HWND surface = std::exchange(workbenchFocusWindow, nullptr);
+        HWND previous = std::exchange(workbenchPreviousForeground, nullptr);
+        const bool ownedForeground = surface && GetForegroundWindow() == surface;
+        if (surface && IsWindow(surface)) {
+            const LONG_PTR style = GetWindowLongPtrW(surface, GWL_EXSTYLE);
+            SetWindowLongPtrW(surface, GWL_EXSTYLE, style | static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        }
+        if (restore && ownedForeground && previous && IsWindow(previous) && IsWindowVisible(previous))
+            SetForegroundWindow(previous);
+    }
+
+    void destroyWorkbenchEdit() {
+        if (workbenchEdit) {
+            DestroyWindow(workbenchEdit);
+            workbenchEdit = nullptr;
+        }
+        if (workbenchFont) DeleteObject(std::exchange(workbenchFont, nullptr));
+        if (workbenchBrush) DeleteObject(std::exchange(workbenchBrush, nullptr));
+        workbenchEditProcedure = nullptr;
+        workbenchFontHeight = 0;
+        workbenchEditRect = {};
+        workbenchComposing = false;
+        frame.workbenchEditing = false;
+    }
+
+    void closeWorkbench(bool clearSession = false, bool restore = true) {
+        frame.workbenchActionMessage.clear();
+        syncWorkbenchVisible(false);
+        workbenchPlacementDirty = true;
+        workbenchQuickFocusPending = false;
+        const bool wasOpen = frame.workbenchOpen;
+        if (workbenchPressedWindow && GetCapture() == workbenchPressedWindow) ReleaseCapture();
+        if (wasOpen && frame.pressed == Control::seek) frame.pressed = Control::none;
+        frame.workbenchOpen = frame.workbenchPinned = false;
+        taskbar.workbenchOpen = sideDock.workbenchOpen = false;
+        workbenchPressed.reset();
+        workbenchPressedWindow = nullptr;
+        workbenchSeek.clear();
+        destroyWorkbenchEdit();
+        workbenchReleaseFocus(restore);
+        if (wasOpen) {
+            settings.tier = 0;
+            taskbar.expanded = sideDock.expanded = false;
+            opening = hovering = hoverEntering = hoverLeaving = false;
+            taskbar.hoverEntering = sideDock.hoverEntering = sideDock.hoverLeaving = false;
+            keyboardNav.exitFocus();
+            taskbar.keyboardNav.exitFocus();
+            sideDock.keyboardNav.exitFocus();
+            activity = Clock::now();
+        }
+        if (clearSession) {
+            workbenchInput.clear();
+            frame.workbenchView = {};
+            frame.workbenchPreviousPage = WorkbenchPage::home;
+        }
+        frame.workbenchPageMix = 1.f;
+        syncWorkbenchFrame();
+    }
+
+    void openWorkbench() {
+        if (!workbenchAvailable()) return;
+        frame.workbenchOpen = true;
+        workbenchPlacementDirty = true;
+        settings.tier = 2;
+        frame.switchOffset = 0.f;
+        switchSlide = Spring{0.0};
+        opening = true;
+        hovering = hoverEntering = hoverLeaving = false;
+        taskbar.hoverEntering = sideDock.hoverEntering = sideDock.hoverLeaving = false;
+        activity = Clock::now();
+        syncWorkbenchFrame();
+    }
+
+    void submitWorkbench(bool) {
+        // 第 6 页已替换为 AI 额度面板，不再承载内联速记提交。
+    }
+
+    void receiveWorkbench(bool actionReply) {
+        if (actionReply) {
+            auto reply = settings.workbenchActionReply.exchange(nullptr);
+            if (reply && frame.activity && frame.activity->workbench && frame.workbenchOpen &&
+                frame.workbenchView.page == WorkbenchPage::home && !reply->message.empty()) {
+                frame.workbenchActionMessage = reply->message;
+                workbenchActionMessageUntil = Clock::now() + std::chrono::seconds(3);
+                syncWorkbenchFrame();
+            }
+            return;
+        }
+        auto reply = settings.workbenchReply.exchange(nullptr);
+        if (!reply || !workbenchInput.receive(reply->request, reply->token, reply->message, reply->saved)) return;
+        if (workbenchEdit) {
+            workbenchSettingText = true;
+            SetWindowTextW(workbenchEdit, workbenchInput.draft.c_str());
+            workbenchSettingText = false;
+            SendMessageW(workbenchEdit, EM_SETREADONLY, FALSE, 0);
+        }
+        syncWorkbenchFrame();
+        if (auto* uia = workbenchUia(workbenchSurface())) uia->announceLiveRegion(workbenchInput.message);
+    }
+
+    bool workbenchCommand(WPARAM wp, LPARAM lp) {
+        if (!workbenchEdit || reinterpret_cast<HWND>(lp) != workbenchEdit) return false;
+        if (HIWORD(wp) == EN_UPDATE || HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) { syncWorkbenchFrame(); return true; }
+        if (HIWORD(wp) != EN_CHANGE) return false;
+        if (workbenchSettingText || workbenchInput.pending) return true;
+        const int length = GetWindowTextLengthW(workbenchEdit);
+        std::wstring text(static_cast<std::size_t>(std::max(0, length)) + 1, L'\0');
+        const int read = GetWindowTextW(workbenchEdit, text.data(), static_cast<int>(text.size()));
+        text.resize(static_cast<std::size_t>(std::max(0, read)));
+        workbenchInput.change(std::move(text));
+        syncWorkbenchFrame();
+        return true;
+    }
+
+    static LRESULT CALLBACK workbenchEditProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+        auto* host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!host || !host->workbenchEditProcedure) return DefWindowProcW(hwnd, message, wp, lp);
+        if (message == WM_LBUTTONDOWN) {
+            host->clearWorkbenchKeyboardFocus();
+            host->workbenchTakeFocus(GetParent(hwnd));
+            SetFocus(hwnd);
+        }
+        if (message == WM_SETFOCUS) host->clearWorkbenchKeyboardFocus();
+        if (message == WM_IME_STARTCOMPOSITION) host->workbenchComposing = true;
+        else if (message == WM_IME_ENDCOMPOSITION) host->workbenchComposing = false;
+        if (message == WM_GETDLGCODE) return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+        if (message == WM_KEYDOWN && !host->workbenchComposing) {
+            if (wp == VK_RETURN) { host->submitWorkbench(false); return 0; }
+            if (wp == VK_ESCAPE) { host->closeWorkbench(); return 0; }
+            if (wp == VK_TAB) {
+                const HWND surface = GetParent(hwnd);
+                host->handleWorkbenchKey(surface, wp);
+                return 0;
+            }
+        }
+        if (message == WM_CHAR && !host->workbenchComposing && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB)) return 0;
+        const LRESULT result = CallWindowProcW(host->workbenchEditProcedure, hwnd, message, wp, lp);
+        if (message == WM_KEYUP || message == WM_LBUTTONUP || message == WM_CHAR || message == WM_SETFOCUS || message == WM_KILLFOCUS ||
+            message == EM_SETSEL || message == WM_IME_COMPOSITION || message == WM_IME_ENDCOMPOSITION) host->syncWorkbenchFrame();
+        return result;
+    }
+
+    void syncWorkbenchEdit(HWND, UINT, Box) {
+        if (workbenchEdit) destroyWorkbenchEdit();
+    }
+
+    accessibility::IslandUiaHost* workbenchUia(HWND surface) const {
+        if (surface == taskbar.window) return taskbar.uiaHost.get();
+        if (surface == sideDock.window) return sideDock.uiaHost.get();
+        return uiaHost.get();
+    }
+
+    accessibility::KeyboardNavigationState& workbenchNavigation(HWND surface) {
+        if (surface == taskbar.window) return taskbar.keyboardNav;
+        if (surface == sideDock.window) return sideDock.keyboardNav;
+        return keyboardNav;
+    }
+
+    void clearWorkbenchKeyboardFocus() {
+        keyboardNav.exitFocus();
+        taskbar.keyboardNav.exitFocus();
+        sideDock.keyboardNav.exitFocus();
+        frame.hasFocusRect = false;
+        if (uiaHost) uiaHost->syncTree(buildAccessibilityTree(buildAccessibilitySnapshot()), L"", false);
+        if (taskbar.uiaHost) taskbar.uiaHost->syncTree(taskbar.buildSurfaceTree(L""), L"", false);
+        if (sideDock.uiaHost) sideDock.uiaHost->syncTree(sideDock.buildSurfaceTree(L""), L"", false);
+        dirty = true;
+    }
+
+    accessibility::SemanticTree workbenchTree(HWND surface) const {
+        if (surface == taskbar.window) return taskbar.buildSurfaceTree(L"");
+        if (surface == sideDock.window) return sideDock.buildSurfaceTree(L"");
+        return buildAccessibilityTree(buildAccessibilitySnapshot());
+    }
+
+    void invokeWorkbench(const accessibility::SemanticNode& node, HWND surface) {
+        if (!workbenchAvailable() || !node.enabled) return;
+        frame.workbenchActionMessage.clear();
+        const auto action = static_cast<WorkbenchAction>(node.actionIndex);
+        if (action == WorkbenchAction::open) {
+            openWorkbench();
+            return;
+        }
+        if (action == WorkbenchAction::close) { closeWorkbench(); return; }
+        if (action == WorkbenchAction::pin) { frame.workbenchPinned = !frame.workbenchPinned; syncWorkbenchFrame(); return; }
+        if (action >= WorkbenchAction::homePage && action <= WorkbenchAction::quotaPage) {
+            selectWorkbenchPage(static_cast<WorkbenchPage>(static_cast<int>(action) - static_cast<int>(WorkbenchAction::homePage)), surface);
+            if (workbenchNavigation(surface).isFocusActive()) workbenchNavigation(surface).enterFocus(workbenchTree(surface), node.automationId);
+            return;
+        }
+        if (action == WorkbenchAction::quotaSelect) {
+            const auto& rows = frame.activity->workbench->quotaRows;
+            if (!rows.empty()) {
+                for (unsigned i = 0; i < rows.size(); ++i) {
+                    if (rows[i].provider == node.actionParam || std::to_wstring(i) == node.actionParam) {
+                        frame.workbenchView.quotaIndex = i;
+                        syncWorkbenchFrame();
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if (action == WorkbenchAction::newTodo) {
+            closeWorkbench(false, false);
+            PostMessageW(window, Settings::quickOpen, 0, 0);
+            return;
+        }
+        if (action == WorkbenchAction::quotaSettings) {
+            settings.send(L"settings");
+            return;
+        }
+        if (action == WorkbenchAction::quotaRefresh) {
+            settings.send(L"workbenchQuotaRefresh");
+            syncWorkbenchFrame();
+            return;
+        }
+        if (action == WorkbenchAction::focusMode || action == WorkbenchAction::restMode) {
+            if (!frame.activity->workbench->timerId.empty()) return;
+            frame.workbenchView.rest = action == WorkbenchAction::restMode; syncWorkbenchFrame(); return;
+        }
+        if (action == WorkbenchAction::previousTodos || action == WorkbenchAction::nextTodos) {
+            moveWorkbenchTodos(action == WorkbenchAction::previousTodos ? -1 : 1);
+            return;
+        }
+        if (!frame.workbenchOpen || workbenchInput.pending) return;
+        if (action == WorkbenchAction::edit) {
+            clearWorkbenchKeyboardFocus();
+            const UINT surfaceDpi = surface == taskbar.window ? taskbar.dpi : surface == sideDock.window ? sideDock.dpi : dpi;
+            syncWorkbenchEdit(surface, surfaceDpi, workbenchPanel(surface));
+            workbenchTakeFocus(surface);
+            if (workbenchEdit) { SetFocus(workbenchEdit); SendMessageW(workbenchEdit, EM_SETSEL, static_cast<WPARAM>(-1), -1); }
+            syncWorkbenchFrame();
+            return;
+        }
+        if (action == WorkbenchAction::add || action == WorkbenchAction::save) { submitWorkbench(action == WorkbenchAction::add); return; }
+        const auto& snapshot = *frame.activity->workbench;
+        const std::wstring key = std::to_wstring(node.actionIndex) + L":" + node.actionParam + L":" + std::to_wstring(node.actionRevision);
+        const auto now = Clock::now();
+        const bool deduplicate = action == WorkbenchAction::timer || action == WorkbenchAction::focus ||
+            action == WorkbenchAction::focusTodo || action == WorkbenchAction::complete || action == WorkbenchAction::snooze || action == WorkbenchAction::meeting;
+        if (deduplicate && key == lastWorkbenchAction && now - lastWorkbenchActionAt < std::chrono::milliseconds(750)) return;
+        lastWorkbenchAction = key; lastWorkbenchActionAt = now;
+        switch (action) {
+        case WorkbenchAction::focus:
+            settings.send(frame.workbenchView.rest ? L"workbenchRest" : L"workbenchFocus", L"",
+                frame.workbenchView.rest ? frame.workbenchView.restMinutes : frame.workbenchView.focusMinutes);
+            break;
+        case WorkbenchAction::timer:
+            if (node.actionParam == snapshot.timerId && node.actionRevision == snapshot.timerRevision)
+                settings.send(L"workbenchTimer", node.actionParam, node.actionRevision);
+            break;
+        case WorkbenchAction::complete: case WorkbenchAction::snooze: case WorkbenchAction::focusTodo:
+            if (std::ranges::any_of(snapshot.todos, [&](const auto& todo) { return todo.id == node.actionParam; }))
+                settings.send(action == WorkbenchAction::complete ? L"workbenchComplete" :
+                    action == WorkbenchAction::snooze ? L"workbenchSnooze" : L"workbenchFocus", node.actionParam);
+            break;
+        case WorkbenchAction::meeting:
+            if (snapshot.canJoin && snapshot.meetingId == node.actionParam) settings.send(L"workbenchMeeting", node.actionParam);
+            break;
+        case WorkbenchAction::previous: case WorkbenchAction::play: case WorkbenchAction::next:
+            if (media && frame.live && frame.live->ready && !frame.live->failed && !frame.live->key.empty())
+                media->enqueue(action == WorkbenchAction::previous ? Control::previous : action == WorkbenchAction::next ? Control::next : Control::play, *frame.live);
+            break;
+        case WorkbenchAction::seek:
+            if (media && frame.live && frame.live->canSeek && frame.duration > 0.f) {
+                frame.progress = accessibility::semanticSeekProgress(frame.progress, node);
+                media->enqueue(Control::seek, *frame.live, frame.progress * frame.duration);
+            }
+            break;
+        case WorkbenchAction::volume: if (media) audio(0, true); break;
+        case WorkbenchAction::shuffle:
+            if (media && frame.live && frame.live->canChangeShuffle) media->enqueue(Control::shuffle, *frame.live);
+            break;
+        case WorkbenchAction::duration: {
+            const int minute = node.rangeValueAction ? std::clamp(static_cast<int>(std::lround(node.rangeValue)), 1, frame.workbenchView.rest ? 30 : 60)
+                : WorkbenchLayout::minuteAt(frame.workbenchView, .55f);
+            if (frame.workbenchView.rest) frame.workbenchView.restMinutes = minute;
+            else frame.workbenchView.focusMinutes = minute;
+            break;
+        }
+        case WorkbenchAction::audioLevel:
+            if (!node.actionParam.empty() && workbenchHomeVisible && std::ranges::any_of(snapshot.audioRows,
+                    [&](const auto& audio) { return audio.actionId == node.actionParam; }))
+                settings.send(L"workbenchAudio", node.actionParam, std::clamp(node.rangeValueAction ? node.rangeValue : node.rangeValue + 5., 0., 100.));
+            break;
+        default: break;
+        }
+        syncWorkbenchFrame();
+    }
+
+    bool handleWorkbenchKey(HWND surface, WPARAM vk) {
+        if (!frame.activity || !frame.activity->workbench) return false;
+        if (frame.workbenchOpen && (vk == VK_APPS || (vk == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000) != 0))) {
+            trayMenu();
+            return true;
+        }
+        auto tree = workbenchTree(surface);
+        auto& navigation = workbenchNavigation(surface);
+        const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(vk));
+        if (key == accessibility::KeyboardKey::Unknown) return false;
+        if (frame.workbenchOpen && frame.workbenchView.page == WorkbenchPage::todos &&
+            (key == accessibility::KeyboardKey::Left || key == accessibility::KeyboardKey::Right) && !workbenchComposing) {
+            moveWorkbenchTodos(key == accessibility::KeyboardKey::Left ? -1 : 1);
+            return true;
+        }
+        const bool editing = workbenchEdit && GetFocus() == workbenchEdit;
+        workbenchTakeFocus(surface);
+        if (editing) {
+            const auto id = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::edit));
+            navigation.enterFocus(tree, id);
+            SetFocus(surface);
+        }
+        const auto outcome = navigation.handleKeyDown(key, (GetKeyState(VK_SHIFT) & 0x8000) != 0, frame.workbenchOpen || settings.tier == 2, tree);
+        if (!outcome.handled) return false;
+        if (outcome.requestCollapse) { if (frame.workbenchOpen) closeWorkbench(); else action(1); }
+        else if (outcome.requestExitFocus) { navigation.exitFocus(); workbenchReleaseFocus(true); }
+        else if (outcome.activateNode) {
+            if (outcome.activateNode->actionKind == accessibility::NodeActionKind::Workbench) invokeWorkbench(*outcome.activateNode, surface);
+            else dispatchAccessibilityAction(*outcome.activateNode);
+        }
+        if (outcome.focusChanged) {
+            const auto* node = tree.findByAutomationId(navigation.focusedAutomationId());
+            if (node && node->actionKind == accessibility::NodeActionKind::Workbench &&
+                node->actionIndex == static_cast<int32_t>(WorkbenchAction::edit)) invokeWorkbench(*node, surface);
+        }
+        if (auto* uia = workbenchUia(surface)) {
+            uia->syncTree(workbenchTree(surface), navigation.focusedAutomationId(), true);
+            if (outcome.focusChanged) uia->notifyFocusChanged();
+        }
+        dirty = true;
+        return true;
+    }
+
+    bool pointerWorkbench(HWND surface, UINT message, float x, float y) {
+        if (!workbenchAvailable() || surface != workbenchSurface()) return false;
+        const auto tree = workbenchTree(surface);
+        POINT origin{}; ClientToScreen(surface, &origin);
+        const UINT surfaceDpi = surface == taskbar.window ? taskbar.dpi : surface == sideDock.window ? sideDock.dpi : dpi;
+        const float scale = render_lifecycle::dpiScale(surfaceDpi);
+        const auto* node = tree.hitTestScreenPoint(origin.x + x * scale, origin.y + y * scale);
+        const bool hit = node && node->actionKind == accessibility::NodeActionKind::Workbench;
+        if (!hit && !frame.workbenchOpen && workbenchPressedWindow != surface) return false;
+        if (message == WM_LBUTTONDOWN) {
+            frame.workbenchActionMessage.clear();
+            clearWorkbenchKeyboardFocus();
+            workbenchPressed = hit && node->enabled ? std::optional<accessibility::SemanticNode>(*node) : std::nullopt;
+            workbenchPressedWindow = surface;
+            workbenchDragView = frame.workbenchView;
+            if (workbenchPressed && workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::seek)) {
+                if (frame.live) workbenchSeek.begin(frame.live->key, frame.live->source);
+                frame.pressed = Control::seek;
+                const auto& b = workbenchPressed->bounds;
+                frame.progress = std::clamp(static_cast<float>((origin.x + x * scale - b.left) / b.width), 0.f, 1.f);
+            }
+            SetCapture(surface);
+            if (workbenchPressed && workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::duration)) {
+                const auto& b = workbenchPressed->bounds;
+                const int minute = WorkbenchLayout::minuteAt(workbenchDragView, static_cast<float>((origin.x + x * scale - b.left) / b.width));
+                if (workbenchDragView.rest) frame.workbenchView.restMinutes = minute; else frame.workbenchView.focusMinutes = minute;
+            }
+        } else if (message == WM_MOUSEMOVE && workbenchPressed &&
+                (workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::seek) ||
+                 workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::duration) ||
+                 workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::audioLevel))) {
+            const auto& b = workbenchPressed->bounds;
+            const float ratio = std::clamp(static_cast<float>((origin.x + x * scale - b.left) / b.width), 0.f, 1.f);
+            if (workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::seek)) frame.progress = ratio;
+            else if (workbenchPressed->actionIndex == static_cast<int32_t>(WorkbenchAction::duration)) {
+                const int minute = WorkbenchLayout::minuteAt(workbenchDragView, ratio);
+                if (workbenchDragView.rest) frame.workbenchView.restMinutes = minute; else frame.workbenchView.focusMinutes = minute;
+            }
+            dirty = true;
+        } else if (message == WM_LBUTTONUP) {
+            auto pressed = std::exchange(workbenchPressed, std::nullopt);
+            workbenchPressedWindow = nullptr;
+            if (frame.pressed == Control::seek) frame.pressed = Control::none;
+            if (GetCapture() == surface) ReleaseCapture();
+            if (pressed && pressed->actionIndex == static_cast<int32_t>(WorkbenchAction::seek)) {
+                const auto& b = pressed->bounds;
+                frame.progress = std::clamp(static_cast<float>((origin.x + x * scale - b.left) / b.width), 0.f, 1.f);
+                const auto latest = media ? media->latest.load() : nullptr;
+                const bool sameTrack = frame.live && workbenchSeek.matches(frame.live->key, frame.live->source) &&
+                    (!latest || workbenchSeek.matches(latest->key, latest->source));
+                if (sameTrack && !workbenchInput.pending && media && frame.live->canSeek && frame.live->ready && !frame.live->failed && frame.duration > 0.f)
+                    media->enqueue(Control::seek, *frame.live, frame.progress * frame.duration);
+            } else if (pressed && pressed->actionIndex == static_cast<int32_t>(WorkbenchAction::duration)) {
+                const auto& b = pressed->bounds;
+                const int minute = WorkbenchLayout::minuteAt(workbenchDragView, static_cast<float>((origin.x + x * scale - b.left) / b.width));
+                if (workbenchDragView.rest) frame.workbenchView.restMinutes = minute; else frame.workbenchView.focusMinutes = minute;
+            } else if (pressed && pressed->actionIndex == static_cast<int32_t>(WorkbenchAction::audioLevel)) {
+                const auto& b = pressed->bounds;
+                const int level = static_cast<int>(std::lround(std::clamp(static_cast<float>((origin.x + x * scale - b.left) / b.width), 0.f, 1.f) * 100.f));
+                const auto& rows = frame.activity->workbench->audioRows;
+                const bool exists = !pressed->actionParam.empty() && std::ranges::any_of(rows, [&](const auto& audio) { return audio.actionId == pressed->actionParam; });
+                if (!workbenchInput.pending && workbenchHomeVisible && exists) settings.send(L"workbenchAudio", pressed->actionParam, level);
+            } else if (pressed && hit && pressed->automationId == node->automationId) invokeWorkbench(*pressed, surface);
+            workbenchSeek.clear();
+            dirty = true;
+        }
+        return true;
+    }
     Spring width{250},height{42},radius{21},posY{top};
     IslandMorph morph;
     MorphMode lastMorphMode = MorphMode::Normal;
@@ -846,7 +1488,7 @@ struct Host {
     Clock::time_point clockTick{};
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
-    Clock::time_point missing = activity;
+    Clock::time_point musicHideAt{};
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     IDropTarget* dropTarget = nullptr;
     bool clipboardListening = false;
@@ -937,6 +1579,19 @@ struct Host {
         snap.shelfScrollX = frame.shelfScrollX;
         snap.inlineStrip = (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty());
         snap.stripTiles = frame.stripTiles;
+        snap.workbenchOpen = frame.workbenchOpen;
+        snap.workbenchPinned = frame.workbenchPinned;
+        snap.workbenchPending = workbenchInput.pending;
+        snap.workbenchDraft = workbenchInput.draft;
+        snap.workbenchMessage = workbenchInput.message;
+        snap.workbenchActionMessage = frame.workbenchActionMessage;
+        snap.workbenchPreviewed = !workbenchInput.token.empty();
+        snap.workbenchView = frame.workbenchView;
+        snap.workbenchPreviousPage = frame.workbenchPreviousPage;
+        snap.workbenchPageMix = frame.workbenchPageMix;
+        snap.workbenchEntry = frame.workbenchEntry;
+        snap.workbenchPanel = workbenchPanel(window);
+        if (workbenchSurface() != window) { snap.workbenchOpen = false; snap.workbenchEntry = {}; }
         auto isNeteaseSource = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
@@ -961,15 +1616,58 @@ struct Host {
         return snap;
     }
 
+    accessibility::SemanticTree buildAccessibilityTree(const accessibility::IslandAccessibilitySnapshot& snap) const {
+        if (snap.workbenchOpen) return accessibility::buildSemanticTree(snap);
+        if (!snap.visible || !snap.activity || snap.activity->card != Card::music || snap.activity->panel ||
+            snap.tier != 2 || snap.hiddenStrip || snap.hiddenMini || snap.frameHeightDip <= accessibility::kExpandedHeightThresholdDip) {
+            return accessibility::buildSemanticTree(snap);
+        }
+        // 语义树先按可见模式排版，再把子控件映射到屏幕。壳体和收起热区始终使用实际宽高。
+        const auto mode = visibleMusicMode();
+        auto design = snap;
+        if (parseMusicCardMode(snap.activity->musicCardMode) != mode) {
+            auto visible = std::make_shared<Activity>(*snap.activity);
+            visible->musicCardMode = musicCardModeKey(mode);
+            design.activity = std::move(visible);
+        }
+        design.frameWidthDip = MusicLayout::expandedWidthFor(mode);
+        design.topOffsetDip = snap.framePosYDip;
+        auto tree = accessibility::buildSemanticTree(design);
+        const double dpiScale = snap.dpiScale;
+        const auto fit = expandedFit(snap.frameWidthDip, snap.frameHeightDip);
+        const auto overlay = MusicLayout::lyricsControlFit(design.frameWidthDip, frame.lyricsHoverMix);
+        const double designLeft = tree.root.bounds.left;
+        auto& shell = tree.root.bounds;
+        shell.left = snap.windowScreenLeft + (snap.canvasWidthDip - snap.frameWidthDip) * 0.5 * dpiScale;
+        shell.width = snap.frameWidthDip * dpiScale;
+        for (auto& node : tree.nodes) {
+            if (node.actionKind == accessibility::NodeActionKind::Workbench) continue;
+            auto& box = node.bounds;
+            if (node.actionKind == accessibility::NodeActionKind::CollapseIsland) {
+                box.left = shell.left;
+                box.width = shell.width;
+                continue;
+            }
+            const bool hoverButton = mode == MusicCardMode::LyricsOnly && node.control != Control::musicModeSwitch;
+            const auto zoom = hoverButton ? overlay : CardFit{};
+            box.left = shell.left + (frame.switchOffset + fit.left + zoom.left * fit.scale) * dpiScale +
+                (box.left - designLeft) * zoom.scale * fit.scale;
+            box.top = shell.top + (fit.top + zoom.top * fit.scale) * dpiScale + (box.top - shell.top) * zoom.scale * fit.scale;
+            box.width *= zoom.scale * fit.scale;
+            box.height *= zoom.scale * fit.scale;
+        }
+        return tree;
+    }
+
     void syncAccessibilityState(bool emitEvents = true) {
         const auto snap = buildAccessibilitySnapshot();
-        const auto tree = accessibility::buildSemanticTree(snap);
+        auto tree = buildAccessibilityTree(snap);
         const bool focusUpdated = keyboardNav.syncTree(tree);
         if (!keyboardNav.isFocusActive() && keyboardFocusWindowActive) {
             exitKeyboardFocusMode(false);
         }
         if (uiaHost) {
-            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), emitEvents);
+            uiaHost->syncTree(std::move(tree), keyboardNav.focusedAutomationId(), emitEvents);
             if (emitEvents && focusUpdated && keyboardNav.isFocusActive()) {
                 uiaHost->notifyFocusChanged();
             }
@@ -986,10 +1684,21 @@ struct Host {
     }
 
     void enterKeyboardFocusMode(std::wstring_view preferredAutomationId = {}) {
+        if (frame.activity && frame.activity->workbench && workbenchAvailable()) {
+            HWND surface = workbenchSurface();
+            const auto tree = workbenchTree(surface);
+            workbenchTakeFocus(surface);
+            workbenchNavigation(surface).enterFocus(tree, preferredAutomationId);
+            if (const auto* node = tree.findByAutomationId(preferredAutomationId); node &&
+                node->actionKind == accessibility::NodeActionKind::Workbench && node->actionIndex == static_cast<int32_t>(WorkbenchAction::edit))
+                invokeWorkbench(*node, surface);
+            if (auto* uia = workbenchUia(surface)) { uia->syncTree(tree, workbenchNavigation(surface).focusedAutomationId(), true); uia->notifyFocusChanged(); }
+            return;
+        }
         if (!window || closing || powerOrSessionSuspended || !frame.activity) return;
         const auto snap = buildAccessibilitySnapshot();
         if (!snap.visible) return;
-        const auto tree = accessibility::buildSemanticTree(snap);
+        auto tree = buildAccessibilityTree(snap);
         if (!keyboardFocusWindowActive) {
             HWND fg = GetForegroundWindow();
             previousForegroundWindow = (fg && fg != window) ? fg : nullptr;
@@ -1003,7 +1712,7 @@ struct Host {
         SetFocus(window);
         keyboardNav.enterFocus(tree, preferredAutomationId);
         if (uiaHost) {
-            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), true);
+            uiaHost->syncTree(std::move(tree), keyboardNav.focusedAutomationId(), true);
             uiaHost->notifyFocusChanged();
         }
     }
@@ -1024,7 +1733,7 @@ struct Host {
             previousForegroundWindow = nullptr;
         }
         if (uiaHost && !uiaHost->isDisconnected()) {
-            uiaHost->syncState(buildAccessibilitySnapshot(), L"", false);
+            uiaHost->syncTree(buildAccessibilityTree(buildAccessibilitySnapshot()), L"", false);
         }
         if (restoreForeground && restoreTarget && IsWindow(restoreTarget) && IsWindowVisible(restoreTarget)) {
             SetForegroundWindow(restoreTarget);
@@ -1035,6 +1744,9 @@ struct Host {
         if (!frame.activity || !node.enabled || closing) return;
         const auto& card = *frame.activity;
         switch (node.actionKind) {
+        case accessibility::NodeActionKind::Workbench:
+            invokeWorkbench(node, workbenchSurface());
+            return;
         case accessibility::NodeActionKind::ExpandIsland:
             if (frame.hiddenStrip) {
                 opening = true;
@@ -1093,7 +1805,7 @@ struct Host {
             }
             break;
         case accessibility::NodeActionKind::SeekStep: {
-            const float nextProg = std::clamp(frame.progress + 0.05f, 0.f, 1.f);
+            const float nextProg = accessibility::semanticSeekProgress(frame.progress, node);
             frame.progress = nextProg;
             if (media && frame.live) {
                 media->enqueue(Control::seek, *frame.live, nextProg * frame.duration);
@@ -1171,11 +1883,12 @@ struct Host {
     }
 
     bool handleKeyDown(WPARAM vk) {
+        if (frame.activity && frame.activity->workbench) return handleWorkbenchKey(window, vk);
         const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(vk));
         if (key == accessibility::KeyboardKey::Unknown) return false;
         const bool shiftPressed = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const auto snap = buildAccessibilitySnapshot();
-        const auto tree = accessibility::buildSemanticTree(snap);
+        auto tree = buildAccessibilityTree(snap);
         const bool isExpanded = (snap.tier == 2);
         const auto outcome = keyboardNav.handleKeyDown(key, shiftPressed, isExpanded, tree);
         if (!outcome.handled) return false;
@@ -1189,7 +1902,7 @@ struct Host {
             return true;
         }
         if (outcome.focusChanged && uiaHost) {
-            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), true);
+            uiaHost->syncTree(std::move(tree), keyboardNav.focusedAutomationId(), true);
             uiaHost->notifyFocusChanged();
         }
         if (outcome.activateNode) {
@@ -1441,9 +2154,10 @@ struct Host {
         if (!next) return;
         auto old = frame.activity;
         if (!old || old->id!=next->id || old->card!=next->card || old->panel!=next->panel) {
-            if (GetCapture()==window) ReleaseCapture();
-            frame.hover = frame.pressed = Control::none;
-            if (old && old->card != Card::notice && next->card != Card::notice && next->animation) {
+            if (!frame.workbenchOpen && GetCapture()==window) ReleaseCapture();
+            frame.hover = Control::none;
+            if (!frame.workbenchOpen) frame.pressed = Control::none;
+            if (!frame.workbenchOpen && old && old->card != Card::notice && next->card != Card::notice && next->animation) {
                 switchSlide = Spring{pendingSwitchDir * 48.0};
                 frame.switchOffset = static_cast<float>(switchSlide.position);
             }
@@ -1457,6 +2171,8 @@ struct Host {
             clockTick = Clock::now();
         }
         frame.activity = next;
+        if (!next->workbench && ((old && old->workbench) || frame.workbenchOpen || workbenchEdit)) closeWorkbench(true, false);
+        else if (frame.workbenchOpen) { frame.switchOffset = 0.f; settings.tier = 2; }
         frame.dual = next->hasSatellite() || (demoDual && next->satelliteEnabled && !next->mini && next->card==Card::music);
         if (!old || old->center!=next->center || old->topmost!=next->topmost || old->gap!=next->gap ||
             old->display!=next->display || old->floating!=next->floating || old->topFraction!=next->topFraction ||
@@ -1491,11 +2207,33 @@ struct Host {
         AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel);
         AppendMenuW(menu, MF_STRING, 5, L"重启点屿");
         AppendMenuW(menu, MF_STRING, 4, L"退出");
-        SetForegroundWindow(window);
-        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
+        if (frame.workbenchOpen && card.workbench) {
+            auto leadMenu = CreatePopupMenu();
+            if (leadMenu) {
+                const auto lead = frame.workbenchView.lead;
+                const std::pair<WorkbenchLead, const wchar_t*> leads[]{
+                    {WorkbenchLead::automatic, L"自动选择"}, {WorkbenchLead::music, L"音乐"},
+                    {WorkbenchLead::calendar, L"日程"}, {WorkbenchLead::todos, L"待办"}};
+                for (unsigned i = 0; i < std::size(leads); ++i) AppendMenuW(leadMenu, MF_STRING |
+                    (lead == leads[i].first ? MF_CHECKED : MF_UNCHECKED), 610u + i, leads[i].second);
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(leadMenu), L"首页首项");
+                AppendMenuW(menu, MF_STRING | (frame.workbenchView.reversed ? MF_CHECKED : MF_UNCHECKED), 614, L"对调音量与系统状态");
+            }
+        }
+        HWND menuOwner = frame.workbenchOpen ? workbenchSurface() : window;
+        if (!menuOwner) menuOwner = window;
+        SetForegroundWindow(menuOwner);
+        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, menuOwner, nullptr);
         DestroyMenu(menu);
         PostMessageW(window, WM_NULL, 0, 0);
         if (closing || menuLifecycle.isShutdownRequested()) return;
+        if (result >= 610 && result <= 614) {
+            if (result == 614) frame.workbenchView.reversed = !frame.workbenchView.reversed;
+            else frame.workbenchView.lead = static_cast<WorkbenchLead>(result - 610);
+            syncWorkbenchFrame();
+            return;
+        }
         switch (result) {
         case 1: settings.send(L"expand"); break;
         case 2: settings.send(L"toggleVisibility"); break;
@@ -1536,7 +2274,7 @@ struct Host {
     }
 
     void syncProgress() {
-        if (!frame.live || frame.pressed==Control::seek) return;
+        if (!frame.live || frame.pressed == Control::seek || taskbar.pressed == Control::seek || sideDock.pressed == Control::seek) return;
         double extra = frame.playing ? std::min(0.12f,elapsed(sampled))*frame.live->rate : 0.;
         frame.wordFraction = static_cast<float>(std::clamp(frame.live->wordFraction+(frame.live->wordDuration>0 ? extra/frame.live->wordDuration : 0),0.,1.));
         frame.progress = frame.duration ? static_cast<float>(std::min(1.,(frame.live->position+extra)/frame.live->duration)) : 0.f;
@@ -1551,6 +2289,10 @@ struct Host {
     }
 
     void scroll(int delta) {
+        if (frame.workbenchOpen) {
+            if (frame.workbenchView.page == WorkbenchPage::todos) moveWorkbenchTodos(delta > 0 ? -1 : 1);
+            return;
+        }
         wheel += delta;
         int steps = wheel/WHEEL_DELTA;
         wheel %= WHEEL_DELTA;
@@ -1611,28 +2353,51 @@ struct Host {
         bool tick = static_cast<int>(current->position)!=static_cast<int>(old.position);
         const bool newWord = old.wordStart!=current->wordStart || old.wordEnd!=current->wordEnd;
         const auto& act = *frame.activity;
+        // 只有正在展示的真实曲目停止时才开始宽限，通知结束或启动时不唤醒暂停的会话。
+        if (current->canPresentMusic(act.hidePaused) || (changed && !old.playing)) {
+            musicHideAt = {};
+        } else if (act.card == Card::music && old.playing && !old.key.empty() &&
+                   (settings.visible || settings.taskbarVisible)) {
+            if (current->key.empty()) {
+                musicHideAt = act.taskbar.enabled ? Clock::now() + std::chrono::milliseconds(act.idleFallback.sessionDebounceMs)
+                                                  : Clock::time_point{};
+            } else {
+                const int grace = act.taskbar.enabled ? act.idleFallback.pauseGraceSeconds : 3;
+                musicHideAt = Clock::now() + std::chrono::seconds(grace);
+            }
+        }
         const bool timedFx = act.animation && !act.persistent.reducedMotion &&
             (act.lyricEmoji || act.lyricSnow || act.lyricStars || act.lyricPetals);
         bool highlighting = (act.wordHighlight || act.animatesWords() || timedFx) && (newWord || old.wordFraction!=current->wordFraction);
-        if (changed) {
+        if (changed || (workbenchPressedWindow && !workbenchSeek.key.empty() && !workbenchSeek.matches(current->key, current->source))) {
+            if (workbenchPressedWindow) {
+                if (GetCapture() == workbenchPressedWindow) ReleaseCapture();
+                workbenchPressed.reset(); workbenchPressedWindow = nullptr; frame.pressed = Control::none;
+                workbenchSeek.clear();
+            }
             if (GetCapture()==window) ReleaseCapture();
             if (!current->key.empty()) activity = track = Clock::now();
         } else if (current->line != old.line) {
             activity = Clock::now();
         }
-        if (frame.pressed==Control::seek && !current->canSeek) ReleaseCapture();
+        if (frame.pressed==Control::seek && !current->canSeek) {
+            if (GetCapture() == window || (workbenchPressedWindow && GetCapture() == workbenchPressedWindow)) ReleaseCapture();
+            frame.pressed = Control::none; workbenchPressed.reset(); workbenchPressedWindow = nullptr;
+            workbenchSeek.clear();
+        }
         frame.live = current;
         settings.live.store(current);
         if (content) settings.send(L"refresh");
         frame.playing = current->playing;
         frame.duration = static_cast<float>(current->duration);
         sampled = Clock::now();
-        if (frame.activity->card==Card::music && (content || (tick && settings.tier!=0) || highlighting)) dirty = true;
+        if ((frame.activity->card==Card::music || frame.workbenchOpen) && (content || (tick && settings.tier!=0) || highlighting)) dirty = true;
         if (content) syncAccessibilityState(true);
         if (content || tick) SetEvent(settings.wake.value);
     }
 
     void action(int id) {
+        if (id == 1 && frame.workbenchOpen) { closeWorkbench(); return; }
         if (media && id > 5 && (id < 10 || id > 16)) return;
         switch (id) {
         case 1:
@@ -1702,10 +2467,12 @@ struct Host {
 
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
+        if (pointerWorkbench(window, message, GET_X_LPARAM(param) / scale, GET_Y_LPARAM(param) / scale)) return;
         const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
         const float ypos = GET_Y_LPARAM(param)/scale - top;
         const auto& card = *frame.activity;
-        MusicLayout layout(frame.width,scale,activeMusicCardMode(card));
+        const auto mode = visibleMusicMode();
+        const MusicLayout layout(MusicLayout::expandedWidthFor(mode), scale, mode);
         bool music = card.card==Card::music;
         bool inMain = xpos >= -2.f && xpos <= frame.width + 2.f && ypos >= -2.f && ypos <= frame.height + 2.f;
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
@@ -1713,12 +2480,12 @@ struct Host {
         auto hit = Control::surface;
         const float cw = ActivityLayout::widthFor(card.card);
         const float ch = ActivityLayout::heightFor(card.card);
-        const float fit = ActivityLayout::fitScale(frame.width, frame.height, card.card);
-        const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + cw / 2;
-        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + ch / 2;
+        const auto fit = music && card.panel ? CardFit{} : expandedFit(frame.width, frame.height);
+        const float cardX = fit.localX(xpos - frame.switchOffset);
+        const float cardY = fit.localY(ypos + top - frame.posY);
         if (settings.tier==2 && frame.height>154) {
             if (!music) hit = ActivityLayout::hit(card, cw, ch, cardX, cardY);
-            else hit = card.panel ? panelHit(*card.panel,xpos,ypos) : layout.hit(xpos,ypos);
+            else hit = card.panel ? panelHit(*card.panel, cardX, cardY) : layout.hit(cardX, cardY, frame.lyricsHoverMix);
         } else if (settings.tier==0 && frame.height>=33.f && frame.height<=46.f && ActivityLayout::isCompactAiApproval(card)) {
             const auto [allowBox, rejectBox] = ActivityLayout::compactSessionApprovalBoxes(frame.width, frame.height);
             if (allowBox.contains(xpos, ypos)) hit = Control::extensionFirst;
@@ -2045,7 +2812,7 @@ struct Host {
         if (frame.pressed==Control::seek) {
             float left = card.panel ? card.panel->boxes[6].left+4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width-8 : layout.railWidth;
-            frame.progress = std::clamp((xpos-left)/std::max(length,1.f),0.f,1.f);
+            frame.progress = std::clamp((cardX-left)/std::max(length,1.f),0.f,1.f);
             if (!media) settings.seconds = static_cast<int>(std::round(frame.progress*frame.duration));
             dirty = true;
         }
@@ -2197,7 +2964,7 @@ struct Host {
         auto screen = resolveDisplay(list,card ? card->display : L"");
         if (!screen) return;
         // 通知弹窗恒定固定在屏幕顶部居中，绝不随侧边模式或顶边偏移漂移
-        const bool isNotice = (card && card->card == Card::notice);
+        const bool isNotice = (card && card->card == Card::notice && !(frame.workbenchOpen && workbenchSurface() == window));
         double effCenter = isNotice ? 0.5 : (snapPreviewTop ? snapPreviewTopX : (card ? card->center : 0.5));
         bool useCustomX = !isNotice && (snapPreviewTop || (card && (card->floating || card->dragToSideDock)));
         std::vector<mm_runtime::RectPx> allMonBounds;
@@ -2221,7 +2988,7 @@ struct Host {
         req.canvasWidth = static_cast<double>(canvasWidth);
         req.canvasHeight = static_cast<double>(canvasHeight);
         req.topOffset = static_cast<double>(top);
-        const auto constrained = mm_runtime::computeConstrainedIslandPlacement(req, allMonBounds);
+        auto constrained = mm_runtime::computeConstrainedIslandPlacement(req, allMonBounds);
         RECT bounds{constrained.left, constrained.top, constrained.right, constrained.bottom};
         positioning = true;
         SetWindowPos(window,!card || card->topmost ? HWND_TOPMOST : HWND_NOTOPMOST,bounds.left,bounds.top,
@@ -2245,6 +3012,7 @@ struct Host {
             sideDock.recovery.reset();
         }
         if (act.suspendRenderer && !act.resetRenderer) {
+            if (frame.workbenchOpen || workbenchEdit) closeWorkbench(false, false);
             if (!act.setLocked.has_value()) {
                 powerOrSessionSuspended = true;
             }
@@ -2343,6 +3111,18 @@ struct Host {
                 if (fullscreen::allowQuickOpen({true, host->manual, host->settings.locked.load(), host->settings.fullscreenSuppressed.load()})) host->quick.open();
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
+            case Settings::workbenchReady: host->receiveWorkbench(key != 0); return 0;
+            case WM_COMMAND:
+                if (host->workbenchCommand(key, param)) return 0;
+                break;
+            case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC:
+                if (reinterpret_cast<HWND>(param) == host->workbenchEdit) {
+                    HDC dc = reinterpret_cast<HDC>(key);
+                    SetTextColor(dc, RGB(238, 240, 246));
+                    SetBkColor(dc, RGB(26, 28, 33));
+                    return reinterpret_cast<LRESULT>(host->workbenchBrush);
+                }
+                break;
             case Settings::shelfDragStart: {
                 auto paths = host->settings.pendingShelfDrag.exchange(nullptr);
                 if (paths && !paths->empty()) {
@@ -2528,10 +3308,13 @@ struct Host {
                 if (host->handleKeyDown(key)) return 0;
                 break;
             case WM_KILLFOCUS:
-                host->exitKeyboardFocusMode(false);
+                if (reinterpret_cast<HWND>(key) != host->workbenchEdit) host->exitKeyboardFocusMode(false);
                 return 0;
             case WM_ACTIVATE:
-                if (LOWORD(key) == WA_INACTIVE) host->exitKeyboardFocusMode(false);
+                if (LOWORD(key) == WA_INACTIVE) {
+                    host->workbenchReleaseFocus(false);
+                    host->exitKeyboardFocusMode(false);
+                }
                 return 0;
             case WM_NCDESTROY:
                 host->exitKeyboardFocusMode(false);
@@ -2547,12 +3330,23 @@ struct Host {
                 return 0;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
             case WM_NCHITTEST: {
+                if (!host->visibility.acceptsInput()) return HTTRANSPARENT;
+                if (host->frame.activity && host->frame.activity->workbench &&
+                    host->frame.activity->persistent.globalClickThrough && host->workbenchFocusWindow != hwnd) return HTTRANSPARENT;
+                if (host->frame.workbenchOpen && host->workbenchSurface() == hwnd) {
+                    POINT point{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+                    if (ScreenToClient(hwnd, &point)) {
+                        const float sc = render_lifecycle::dpiScale(host->dpi);
+                        return host->workbenchInputAt(hwnd, point.x / sc, point.y / sc) ? HTCLIENT : HTTRANSPARENT;
+                    }
+                }
                 // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
                 if (host->settings.tier == 0 && !host->dragging &&
                     host->frame.persistentShape == persistent::Shape::TierS_Strip && !host->frame.stripTiles.empty()) {
                     POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
                     if (ScreenToClient(hwnd, &pt)) {
                         const float scale = host->dpi / 96.f;
+                        if (host->frame.workbenchEntry.contains(pt.x / scale, pt.y / scale)) return HTCLIENT;
                         const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
                         const float ypos = pt.y / scale - top;
                         const auto& card = *host->frame.activity;
@@ -2570,18 +3364,23 @@ struct Host {
             case WM_MOUSEWHEEL: host->scroll(GET_WHEEL_DELTA_WPARAM(key)); return 0;
             case WM_MOUSEHWHEEL: host->scroll(-GET_WHEEL_DELTA_WPARAM(key)); return 0;
             case WM_RBUTTONUP:
+                if (host->frame.workbenchOpen && host->workbenchSurface() == hwnd) { host->trayMenu(); return 0; }
                 // 原版行为：右键灵动岛直接隐藏成蓝条/迷你条或恢复显示（带弹簧动画，非弹出菜单）
                 if (host->frame.hiddenStrip || host->hiddenMini) {
                     host->opening = true;
                     host->activity = Clock::now();
                     host->settings.send(L"toggleVisibility");
                 } else if (!host->frame.activity->taskbar.enabled && host->frame.activity->card != Card::notice) {
+                    host->closeWorkbench(false, false);
                     host->settings.tier = 0;
                     host->opening = false;
                     host->activity = Clock::now();
                     host->settings.send(L"toggleVisibility");
                 }
                 return 0;
+            case WM_CONTEXTMENU:
+                if (host->frame.workbenchOpen && host->workbenchSurface() == hwnd) { host->trayMenu(); return 0; }
+                break;
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE: host->pointer(message,param); return 0;
             case WM_MOUSELEAVE:
                 host->frame.hover = Control::none;
@@ -2602,13 +3401,20 @@ struct Host {
                 host->dirty = true;
                 return 0;
             case WM_CAPTURECHANGED:
+                if (host->workbenchPressedWindow == hwnd) {
+                    if (host->frame.pressed == Control::seek) host->frame.pressed = Control::none;
+                    host->workbenchPressed.reset();
+                    host->workbenchPressedWindow = nullptr;
+                    host->workbenchSeek.clear();
+                }
                 if (host->dragging) { host->dragging = false; host->position(false); }
                 host->snapPreviewEdge = 0;
                 host->snapPreviewTaskbar = false;
                 host->pressedStripTile.clear();
                 host->pressedStripExpandable = false;
                 host->pressedPluginAction.clear();
-                host->frame.pressed = Control::none; host->dirty = true; return 0;
+                if (!host->workbenchPressedWindow) host->frame.pressed = Control::none;
+                host->dirty = true; return 0;
             }
         }
         return DefWindowProcW(hwnd,message,key,param);
@@ -2616,6 +3422,12 @@ struct Host {
 
     void updateInputRegion(bool moving) {
         const auto& card = *frame.activity;
+        if (frame.workbenchOpen && workbenchSurface() == window) {
+            applyWorkbenchRegion(window, dpi, workbenchPanel(window), frame.workbenchView.page, std::nullopt, workbenchRegionBoxes, workbenchRegionDpi, regionCache);
+            regionW = frame.width; regionH = frame.height; regionY = frame.posY; morphing = moving;
+            return;
+        }
+        workbenchRegionBoxes.clear();
         const bool needGlowPad = !frame.hiddenStrip && !hiddenMini && frame.height >= 36.f &&
             (card.musicGlow || card.timerGlow || card.updateGlow);
         const float scale = dpi/96.f;
@@ -2922,6 +3734,9 @@ struct Host {
     }
 
     ~Host() {
+        syncWorkbenchVisible(false);
+        destroyWorkbenchEdit();
+        workbenchReleaseFocus(false);
         if (alive) alive->store(false, std::memory_order_release);
         syncRawInputRegistration(false);
         syncDragCaptureHook(false);
@@ -2983,7 +3798,7 @@ struct Host {
         Handle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
         if (!timer.value) timer.value = CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS);
         if (!timer.value) throw HRESULT_FROM_WIN32(GetLastError());
-        auto last = Clock::now(), sample = last, next = last;
+        auto last = Clock::now(), sample = last, next = last, lastMusicTick = last;
         float cpu = 0, total = 0;
         unsigned frames = 0;
         bool animate = true;
@@ -3015,7 +3830,7 @@ struct Host {
             }
             auto now = Clock::now();
             const auto& pcfgNow = frame.activity->persistent;
-            if (hoverEntering && now - hoverEnterAt >= std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600))) {
+            if (!frame.workbenchOpen && hoverEntering && now - hoverEnterAt >= std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600))) {
                 hoverEntering = false;
                 if (frame.hover == Control::surface && settings.tier == 0) {
                     if (frame.persistentShape == persistent::Shape::TierS_Strip) {
@@ -3036,7 +3851,7 @@ struct Host {
                     }
                 }
             }
-            if (hoverLeaving && now - hoverLeaveAt >= std::chrono::milliseconds(std::clamp(pcfgNow.collapseDelayMs, 200, 1500))) {
+            if (!frame.workbenchOpen && hoverLeaving && now - hoverLeaveAt >= std::chrono::milliseconds(std::clamp(pcfgNow.collapseDelayMs, 200, 1500))) {
                 // §5.3 防误收「左右三角保持区」二次校验
                 POINT cur{};
                 GetCursorPos(&cur);
@@ -3075,6 +3890,7 @@ struct Host {
                 settings.tier = 0;
                 dirty = true;
             }
+            if (workbenchPlacementDirty) { workbenchPlacementDirty = false; position(false); }
             const bool hideFullscreenCfg = frame.activity ? frame.activity->hideFullscreen : true;
             if (hideFullscreenCfg != lastHideFullscreen) {
                 lastHideFullscreen = hideFullscreenCfg;
@@ -3166,6 +3982,9 @@ struct Host {
             if (!stripMode) { edgeRevealed = edgeEntering = edgeLeaving = false; }
             hiddenMini = false;
             bool suspended = manual || fsSuppressed || sessionPaused || (!card.enabled && !stripMode && !sideStripMode);
+            if (frame.workbenchOpen && (!card.workbench || !card.enabled || manual || fsSuppressed || sessionPaused))
+                closeWorkbench(!card.workbench, false);
+            if (frame.workbenchOpen) settings.tier = 2;
             frame.hiddenStrip = stripMode && !edgeRevealed;
             const bool secondaryMusicVisible = fsSuppressed && !isSideMode && !card.taskbar.enabled &&
                 card.multiMonitor.enabled && card.multiMonitor.perMonitorFullscreenHide &&
@@ -3206,7 +4025,7 @@ struct Host {
             syncProgress();
 
             // 任务栏悬停展开（150ms 停留防误触）
-            if (taskbar.hoverEntering && now - taskbar.hoverEnterAt >= std::chrono::milliseconds(150)) {
+            if (!frame.workbenchOpen && taskbar.hoverEntering && now - taskbar.hoverEnterAt >= std::chrono::milliseconds(150)) {
                 taskbar.hoverEntering = false;
                 if (taskbar.hovered && settings.tier.load() == 0 && card.taskbar.expandTrigger == L"Hover") {
                     settings.tier = 2;
@@ -3215,8 +4034,47 @@ struct Host {
                 }
             }
 
+            if (!frame.workbenchOpen && sideDock.hoverEntering && now - sideDock.hoverEnterAt >= std::chrono::milliseconds(150)) {
+                sideDock.hoverEntering = false;
+                if (sideDock.hovered && settings.tier.load() == 0 && card.sideDock.expandTrigger == L"Hover") {
+                    settings.tier = 2;
+                    activity = now;
+                    dirty = true;
+                }
+            }
+            if (!frame.workbenchOpen && sideDock.hoverLeaving && now - sideDock.hoverLeaveAt >= std::chrono::milliseconds(380)) {
+                sideDock.hoverLeaving = false;
+                if (!sideDock.hovered && settings.tier.load() != 0 && isSideMode && card.sideDock.expandTrigger == L"Hover") {
+                    settings.tier = 0;
+                    activity = now;
+                    dirty = true;
+                }
+            }
+
+            const float musicDt = std::clamp(std::chrono::duration<float>(now - lastMusicTick).count(), 0.f, 0.05f);
+            lastMusicTick = now;
+            const bool workbenchPageMoving = syncWorkbenchPage(now);
+            if (!frame.workbenchActionMessage.empty() && now >= workbenchActionMessageUntil) { frame.workbenchActionMessage.clear(); dirty = true; }
+            const bool musicCardMoving = syncMusicCard(card, now, musicDt) || workbenchPageMoving;
+            const MusicCardMode curMusicMode = frame.musicCardMode;
+            const bool continuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
+            frame.age = continuousAnim ? elapsed(activity) : 8.f;
+            frame.steadyTime = continuousAnim ? std::chrono::duration<float>(now - morphOrigin).count() : 0.f;
+            frame.rippleAge = continuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
+
+            const bool residentEnabled = card.keepVisible && card.persistent.mode != persistent::Mode::ActiveOnly;
+            const bool activeOnly = media && frame.live && !residentEnabled;
+            const bool autoHideMusic = activeOnly && card.card == Card::music;
+            const bool musicAvailable = !frame.live || frame.live->canPresentMusic(card.hidePaused);
+            if (!autoHideMusic || musicAvailable || suspended || reset) musicHideAt = {};
+            const bool musicGrace = now < musicHideAt;
+            const bool islandQuietHidden = autoHideMusic && !musicAvailable && !musicGrace && !stripMode;
+            // 顶部通知临时占用主岛时，停靠窗口只能展示真正可用的音乐。
+            const bool hideDockForNotice = activeOnly && card.card == Card::notice && !musicAvailable;
+            const bool fadeMusic = autoHideMusic && card.enabled && card.animation && !card.persistent.reducedMotion &&
+                !suspended && !reset;
             const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
-            // 任务栏模式独立窗口与固定上限画布（720×260 DIP）生命周期管理（事务化切换 + 拖拽磁吸实时预览）
+            // 任务栏独立窗口与固定上限画布的生命周期管理
             const bool tbPreviewOnly = snapPreviewTaskbar && !card.taskbar.enabled && !suspended && !reset;
             bool taskbarActive = (card.taskbar.enabled || tbPreviewOnly) && !suspended && !reset;
             bool tbSuppressed = false;
@@ -3238,17 +4096,29 @@ struct Host {
                         &taskbarFullscreenGuard,
                         card.hideFullscreen);
                     tbSuppressed = tbFullscreenSuppressed || (!tbPreviewOnly && !tbHostSupported);
-                    tbIdleHidden = !tbPreviewOnly && (
-                        (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule) ||
-                        (media && card.card == Card::music && !card.taskbar.alwaysShow &&
-                         card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource == idle::Source::None));
+                    const bool idleFallback = !activeOnly && (card.card == Card::music || card.card == Card::clock ||
+                        card.card == Card::notice) && card.idleState.phase == idle::Phase::Idle;
+                    const bool noIdleSource = media && card.card == Card::music && !card.taskbar.alwaysShow &&
+                        card.idleState.activeSource == idle::Source::None;
+                    tbIdleHidden = !card.workbench && !tbPreviewOnly && (islandQuietHidden || hideDockForNotice ||
+                        (idleFallback && (card.idleState.hideCapsule || noIdleSource)));
+                    const bool taskbarOpacityChanged = taskbar.visibility.update(now, !tbIdleHidden,
+                        fadeMusic && !tbPreviewOnly && tbHostSupported && !tbFullscreenSuppressed);
                     if (!tbHostSupported) {
                         taskbarFullscreenGuard.reset();
                         taskbar.clear();
                         tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
                     } else if (tbFullscreenSuppressed || tbIdleHidden) {
-                        taskbar.clear();
+                        if (taskbar.window && GetCapture() == taskbar.window) ReleaseCapture();
+                        taskbar.hoverEntering = false;
+                        if (!taskbar.visibility.leaving() || !taskbar.presentation.isVisible() ||
+                            !taskbar.renderer.fadeLastFrame(card.opacity * taskbar.visibility.opacity())) {
+                            taskbar.clear();
+                        }
                         tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
+                    } else if (musicGrace && !tbPreviewOnly && taskbar.presentation.isVisible() && frame.live->key.empty()) {
+                        // 会话先于空闲判定消失。在防抖期保留已呈现的歌曲，避免离场前闪出时钟。
+                        tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::Mounted;
                     } else if (taskbar.recovery.canAttempt(nowMs)) {
                         Activity tbCard = card;
                         if (tbPreviewOnly) {
@@ -3259,15 +4129,19 @@ struct Host {
                         const bool tbWasShown = taskbar.window && IsWindowVisible(taskbar.window);
                         const bool tbPrevExpanded = taskbar.expanded;
                         taskbar.expanded = !tbPreviewOnly && (settings.tier.load() != 0);
+                        taskbar.workbenchOpen = frame.workbenchOpen;
+                        taskbar.workbenchPage = frame.workbenchView.page;
                         try {
-                            tbPlacementStatus = taskbar.syncPlacement(*screen, tbCard, tbProbe, nowMs);
+                            tbPlacementStatus = taskbar.syncPlacement(*screen, tbCard, curMusicMode, tbProbe, nowMs);
                             if (tbPlacementStatus == mm_runtime::TaskbarPlacementStatus::Mounted) {
                                 if (taskbar.probe && isBehindTaskbar(taskbar.window, taskbar.probe->hwnd)) {
                                     SetWindowPos(taskbar.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                                 }
-                                const bool tbNeedsDraw = !tbWasShown || !taskbar.presentation.shouldShowDuringSync() || (tbPrevExpanded != taskbar.expanded) || dirty || (animate && now >= next);
+                                const bool tbNeedsDraw = !tbWasShown || !taskbar.presentation.shouldShowDuringSync() ||
+                                    tbPrevExpanded != taskbar.expanded || taskbarOpacityChanged || dirty || (animate && now >= next);
                                 if (tbNeedsDraw) {
                                     Frame tbFrame = frame;
+                                    tbFrame.musicVisibility = taskbar.visibility.opacity();
                                     tbFrame.taskbar = true;
                                     tbFrame.taskbarLight = isSystemLightTaskbar();
                                     tbFrame.taskbarHovered = taskbar.hovered;
@@ -3275,24 +4149,33 @@ struct Host {
                                     tbFrame.taskbarShowControls = taskbar.geom.showControls;
                                     tbFrame.taskbarCapsule = taskbar.geom.capsule;
                                     tbFrame.taskbarCard = taskbar.geom.card;
+                                    taskbar.workbenchEntry = card.workbench && !tbPreviewOnly ? WorkbenchLayout::entry(taskbar.geom.capsule, false) : Box{};
+                                    tbFrame.workbenchEntry = taskbar.workbenchEntry;
+                                    if (frame.workbenchOpen) {
+                                        syncWorkbenchEdit(taskbar.window, taskbar.dpi, taskbar.geom.card);
+                                        tbFrame.workbenchEditing = frame.workbenchEditing;
+                                    }
                                     tbFrame.hasCursor = taskbar.hasCursor;
                                     tbFrame.cursorX = taskbar.cursorX;
                                     tbFrame.cursorY = taskbar.cursorY;
                                     tbFrame.hover = taskbar.hover;
-                                    tbFrame.pressed = taskbar.pressed;
+                                    tbFrame.pressed = frame.workbenchOpen ? frame.pressed : taskbar.pressed;
                                     tbFrame.width = taskbar.geom.card.width;
                                     tbFrame.height = taskbar.geom.card.height;
                                     tbFrame.radius = std::min(tbFrame.height * 0.5f, card.radius);
-                                    const bool tbContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                                    tbFrame.age = tbContinuousAnim ? elapsed(activity) : 8.f;
-                                    tbFrame.rippleAge = tbContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
                                     applyHighContrastToFrame(tbFrame, highContrastPalette);
                                     tbFrame.hasFocusRect = false;
                                     if (taskbar.keyboardNav.isFocusActive()) {
-                                        const Box& fb = taskbar.expanded ? taskbar.geom.card : taskbar.geom.capsule;
-                                        tbFrame.hasFocusRect = true;
-                                        tbFrame.focusRect = fb;
-                                        tbFrame.focusRectRadius = taskbar.expanded ? tbFrame.radius : (fb.height * 0.5f);
+                                        const auto tree = taskbar.buildSurfaceTree(L"");
+                                        const auto* node = tree.findByAutomationId(taskbar.keyboardNav.focusedAutomationId());
+                                        if (node) {
+                                            POINT origin{}; ClientToScreen(taskbar.window, &origin);
+                                            const float sc = render_lifecycle::dpiScale(taskbar.dpi);
+                                            tbFrame.hasFocusRect = true;
+                                            tbFrame.focusRect = {static_cast<float>((node->bounds.left - origin.x) / sc), static_cast<float>((node->bounds.top - origin.y) / sc),
+                                                static_cast<float>(node->bounds.width / sc), static_cast<float>(node->bounds.height / sc)};
+                                            tbFrame.focusRectRadius = std::min(10.f, tbFrame.focusRect.height * .5f);
+                                        }
                                     }
                                     if (card.card == Card::notice) {
                                         // 顶部通知由主岛独立显示，任务栏微条显示音乐/常驻兜底
@@ -3302,6 +4185,7 @@ struct Host {
                                     }
                                     taskbar.syncAccessibility(card.title, false);
                                     if (taskbar.renderer.draw(tbFrame)) {
+                                        if (!tbWasShown) taskbar.visibility.onFirstPresent(Clock::now());
                                         taskbar.presentWindow();
                                         taskbar.recovery.recordSuccess();
                                         if (card.card != Card::notice) dirty = false;
@@ -3357,45 +4241,11 @@ struct Host {
             settings.taskbarTopDock = taskbar.topDocked;
 
             // 侧边吸附方案一独立窗口（36dp 极窄竖胶囊 + 横向内展标准卡片 + 拖拽磁吸预览）
-            if (sideDock.hoverEntering && now - sideDock.hoverEnterAt >= std::chrono::milliseconds(150)) {
-                sideDock.hoverEntering = false;
-                if (sideDock.hovered && settings.tier.load() == 0 && card.sideDock.expandTrigger == L"Hover") {
-                    settings.tier = 2;
-                    activity = now;
-                    dirty = true;
-                }
-            }
-            if (sideDock.hoverLeaving && now - sideDock.hoverLeaveAt >= std::chrono::milliseconds(380)) {
-                sideDock.hoverLeaving = false;
-                if (!sideDock.hovered && settings.tier.load() != 0 && card.dockMode == L"Side") {
-                    settings.tier = 0;
-                    activity = now;
-                    dirty = true;
-                }
-            }
-            // 唯一常驻真相：必须同时满足开启常驻开关且非 ActiveOnly 模式，顶部/侧边 100% 同步
-            const bool residentEnabled = card.keepVisible && (card.persistent.mode != persistent::Mode::ActiveOnly);
-            bool quiet = media && card.card==Card::music && !residentEnabled && frame.live->ready &&
-                (frame.live->key.empty() || (!frame.playing && card.hidePaused));
-            if (!quiet) missing = now;
-            // 无播放会话（暂无播放）直接隐藏，暂停隐藏等待 3s（不再受后台周期刷新 activity 干扰导致反复闪现）
-            const bool noTrackQuiet = quiet && frame.live->key.empty();
-            const bool islandQuietHidden = quiet && settings.tier == 0 && (noTrackQuiet || elapsed(missing) > 3);
-
             const bool sidePreviewActive = (snapPreviewEdge != 0 && !card.floating &&
                 (card.dragToSideDock || card.taskbar.enabled) && !suspended && !reset);
-            // 侧边灵动岛严格遵守与顶部完全一致的显示/隐藏规则：
-            // 1) 未开启常驻时，无歌/暂停立刻自动隐藏，绝不渲染灰色空封面占位条；
-            // 2) 开启常驻时，复用顶部常驻用户启用的全部微件展示；
-            // 3) 右键隐藏（!card.enabled）、全屏隐藏、锁屏隐藏与顶部完全一致。
-            const bool sideModeActive = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating &&
-                (card.enabled || sideStripMode) && !suspended && !reset && (!islandQuietHidden || sideStripMode));
-            const bool sideMediaActive = (card.card == Card::music && frame.live && !frame.live->key.empty() &&
-                (frame.playing || !card.hidePaused));
-            // 仅当当前主活动是音乐时才按空闲/无歌隐藏；番茄钟/待办/AI配额等活跃任务绝不隐藏！
-            const bool sideIdleHidden = sideModeActive && !sideStripMode && (card.card == Card::music) &&
-                (!residentEnabled ? !sideMediaActive
-                                  : (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule));
+            const bool sideModeActive = isSideMode && (card.enabled || sideStripMode) && !suspended && !reset;
+            const bool sideIdleHidden = !card.workbench && sideModeActive && !sideStripMode && (hideDockForNotice || islandQuietHidden ||
+                (residentEnabled && card.card == Card::music && card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule));
             bool sideShown = false;
             bool sideMorphMoving = false;
             auto buildEffectivePersistent = [](const Activity& src) {
@@ -3416,7 +4266,10 @@ struct Host {
                 }
                 return cfg;
             };
-            if (sidePreviewActive || (sideModeActive && !sideIdleHidden)) {
+            const bool showSide = sidePreviewActive || (sideModeActive && !sideIdleHidden);
+            const bool sideOpacityChanged = sideDock.visibility.update(now, showSide,
+                fadeMusic && isSideMode && !sidePreviewActive && !sideStripMode);
+            if (showSide) {
                 auto list = displays();
                 if (auto screen = resolveDisplay(list, card.display)) {
                     // 与顶部常驻 100% 一致：Card::clock（常驻卡）或无歌/停止/暂停音乐态，开启常驻立刻切回常驻微件视图，绝不落入播歌态画灰封面！
@@ -3481,18 +4334,25 @@ struct Host {
                         idleCapH = std::clamp(curY + botPad, 76.f, maxSideH);
                     }
 
+                    if (card.workbench && !sidePreviewActive && !sideStripMode) {
+                        for (auto& tile : sideIdleTiles) tile.x += WorkbenchLayout::entryExtent;
+                        idleCapH += WorkbenchLayout::entryExtent;
+                    }
                     const float capW = isIdle ? sidedock::kCapsuleWidthIdle : sidedock::kCapsuleWidth;
                     float capH = sidePreviewActive
                         ? sidedock::kCapsuleHeightMedia
                         : (isIdle ? idleCapH : (noLyric ? sidedock::kCapsuleHeightInstrumental : sidedock::kCapsuleHeightMedia));
                     sideDock.idleTiles = sideIdleTiles;
                     sideDock.expanded = !sidePreviewActive && !sideStripMode && (settings.tier.load() != 0);
+                    sideDock.workbenchOpen = frame.workbenchOpen;
+                    sideDock.workbenchPage = frame.workbenchView.page;
+                    if (card.workbench && !sidePreviewActive && !sideStripMode && !isIdle) capH += WorkbenchLayout::entryExtent;
                     double sdDt = std::clamp(std::chrono::duration<double>(now - sideDock.lastAnimTick).count(), 0.001, 0.033);
                     sideDock.lastAnimTick = now;
 
                     if (sideDock.recovery.canAttempt(nowMs)) {
                         try {
-                            if (sideDock.syncPlacement(*screen, card, sidePreviewActive, snapPreviewEdge > 0, snapPreviewYRatio, capH, capW)) {
+                            if (sideDock.syncPlacement(*screen, card, curMusicMode, sidePreviewActive, snapPreviewEdge > 0, snapPreviewYRatio, capH, capW)) {
                                 // 目标盒与圆角：正常竖胶囊 / 展开卡片 / 右键隐藏竖蓝条（6x72dp）三态统一四轴弹簧驱动
                                 Box targetBox = sideDock.place.capsule;
                                 double targetRad = sidedock::kInnerCornerRadius;
@@ -3509,8 +4369,7 @@ struct Host {
 
                                 const double targetExpand = (!sideStripMode && sideDock.expanded) ? 1.0 : 0.0;
                                 const double targetHide = sideStripMode ? 1.0 : 0.0;
-                                const bool reduceSideMotion = card.card != Card::music && card.persistent.reducedMotion;
-                                if (!sideDock.springsSeeded || !card.animation || reduceSideMotion || sidePreviewActive || sideDock.dragging) {
+                                if (!sideDock.springsSeeded || !card.animation || card.persistent.reducedMotion || sidePreviewActive || sideDock.dragging) {
                                     sideDock.springX = Spring{targetBox.left};
                                     sideDock.springY = Spring{targetBox.top};
                                     sideDock.springW = Spring{targetBox.width};
@@ -3538,12 +4397,15 @@ struct Host {
                                 };
                                 const float curMix = static_cast<float>(std::clamp(sideDock.expandSpring.position, 0.0, 1.0));
                                 const float curHide = static_cast<float>(std::clamp(sideDock.hideSpring.position, 0.0, 1.0));
+                                const bool sideBoxChanged = sideDock.lastRegionBox != morphBox;
                                 sideDock.updateInputRegion(morphBox, sidePreviewActive);
 
                                 const bool sideWasShown = sideDock.window && IsWindowVisible(sideDock.window);
-                                const bool sideNeedsDraw = !sideWasShown || !sideDock.presentation.shouldShowDuringSync() || sideMorphMoving || sidePreviewActive || dirty || (animate && now >= next);
+                                const bool sideNeedsDraw = !sideWasShown || !sideDock.presentation.shouldShowDuringSync() ||
+                                    sideBoxChanged || sideMorphMoving || sidePreviewActive || sideOpacityChanged || dirty || (animate && now >= next);
                                 if (sideNeedsDraw) {
                                     Frame sdFrame = frame;
+                                    sdFrame.musicVisibility = sideDock.visibility.opacity();
                                     sdFrame.sideDock = true;
                                     sdFrame.sidePreview = sidePreviewActive;
                                     sdFrame.sideHiddenStrip = sideStripMode;
@@ -3552,6 +4414,13 @@ struct Host {
                                     sdFrame.sideExpandMix = curMix;
                                     sdFrame.sideHideMix = curHide;
                                     sdFrame.sideMorphBox = morphBox;
+                                    sideDock.workbenchEntry = card.workbench && !sidePreviewActive && !sideStripMode && !sideDock.expanded && curMix < .05f
+                                        ? WorkbenchLayout::entry(morphBox, true) : Box{};
+                                    sdFrame.workbenchEntry = sideDock.workbenchEntry;
+                                    if (frame.workbenchOpen) {
+                                        syncWorkbenchEdit(sideDock.window, sideDock.dpi, morphBox);
+                                        sdFrame.workbenchEditing = frame.workbenchEditing;
+                                    }
                                     sdFrame.sideMorphRadius = static_cast<float>(sideDock.springR.position);
                                     sdFrame.sideStackUp = sideDock.place.stackUp;
                                     sdFrame.sideCapsule = sideDock.place.capsule;
@@ -3562,20 +4431,23 @@ struct Host {
                                     sdFrame.cursorX = sideDock.cursorX;
                                     sdFrame.cursorY = sideDock.cursorY;
                                     sdFrame.hover = sideDock.hover;
-                                    sdFrame.pressed = sideDock.pressed;
+                                    sdFrame.pressed = frame.workbenchOpen ? frame.pressed : sideDock.pressed;
                                     sdFrame.width = sideDock.place.card.width;
                                     sdFrame.height = sideDock.place.card.height;
                                     sdFrame.radius = std::min(sdFrame.height * 0.5f, card.radius);
-                                    const bool sdContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                                    sdFrame.age = sdContinuousAnim ? elapsed(activity) : 8.f;
-                                    sdFrame.rippleAge = sdContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
                                     applyHighContrastToFrame(sdFrame, highContrastPalette);
                                     sdFrame.hasFocusRect = false;
                                     if (sideDock.keyboardNav.isFocusActive()) {
-                                        const Box& fb = sideDock.expanded ? sideDock.place.card : sideDock.place.capsule;
-                                        sdFrame.hasFocusRect = true;
-                                        sdFrame.focusRect = fb;
-                                        sdFrame.focusRectRadius = sideDock.expanded ? sdFrame.radius : (fb.width * 0.5f);
+                                        const auto tree = sideDock.buildSurfaceTree(L"");
+                                        const auto* node = tree.findByAutomationId(sideDock.keyboardNav.focusedAutomationId());
+                                        if (node) {
+                                            POINT origin{}; ClientToScreen(sideDock.window, &origin);
+                                            const float sc = render_lifecycle::dpiScale(sideDock.dpi);
+                                            sdFrame.hasFocusRect = true;
+                                            sdFrame.focusRect = {static_cast<float>((node->bounds.left - origin.x) / sc), static_cast<float>((node->bounds.top - origin.y) / sc),
+                                                static_cast<float>(node->bounds.width / sc), static_cast<float>(node->bounds.height / sc)};
+                                            sdFrame.focusRectRadius = std::min(10.f, sdFrame.focusRect.height * .5f);
+                                        }
                                     }
                                     if (card.card == Card::notice) {
                                         // 通知弹窗恒定由顶部主岛在屏幕上方独立弹出，侧边保持原本的音乐/常驻展示
@@ -3585,6 +4457,7 @@ struct Host {
                                     }
                                     sideDock.syncAccessibility(card.title, false);
                                     if (sideDock.renderer.draw(sdFrame)) {
+                                        if (!sideWasShown) sideDock.visibility.onFirstPresent(Clock::now());
                                         sideDock.presentWindow();
                                         sideDock.recovery.recordSuccess();
                                         if (!sidePreviewActive && card.card != Card::notice) dirty = false;
@@ -3624,6 +4497,11 @@ struct Host {
                 } else {
                     sideDock.clear();
                 }
+            } else if (sideDock.visibility.leaving() && sideDock.presentation.isVisible() &&
+                       sideDock.renderer.fadeLastFrame(card.opacity * sideDock.visibility.opacity())) {
+                if (GetCapture() == sideDock.window) ReleaseCapture();
+                sideDock.hoverEntering = sideDock.hoverLeaving = false;
+                sideShown = true;
             } else {
                 sideDock.clear();
             }
@@ -3639,7 +4517,7 @@ struct Host {
 
             // 展开卡片点击外部任意位置自动优雅收起（不抢占窗口焦点，不拦截用户对外部应用的正常点击）
             const bool expandedRaw = (settings.tier == 2 || sideDock.expanded || taskbar.expanded) &&
-                card.card != Card::notice && !frame.hiddenStrip && !hiddenMini;
+                (card.card != Card::notice || frame.workbenchOpen) && !frame.hiddenStrip && !hiddenMini && !frame.workbenchPinned;
             const bool expandedClickEligible = host_idle::isExpandedClickPollEligible(host_idle::ExpandedPollInput{
                 .expanded = expandedRaw,
                 .paused = suspended,
@@ -3657,12 +4535,27 @@ struct Host {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
                     bool insideIsland = false;
-                    if (isSideMode && sideDock.window) {
+                    if (frame.workbenchOpen) {
+                        const HWND surface = workbenchSurface();
+                        POINT point = cur;
+                        if (surface && ScreenToClient(surface, &point)) {
+                            const UINT sdpi = surface == taskbar.window ? taskbar.dpi : surface == sideDock.window ? sideDock.dpi : dpi;
+                            const float scale = render_lifecycle::dpiScale(sdpi);
+                            insideIsland = workbenchInputAt(surface, point.x / scale, point.y / scale);
+                        }
+                    } else if (isSideMode && sideDock.window) {
                         RECT sr{};
-                        if (GetWindowRect(sideDock.window, &sr) && PtInRect(&sr, cur)) insideIsland = true;
+                        if (GetWindowRect(sideDock.window, &sr)) {
+                            const float sc = render_lifecycle::dpiScale(sideDock.dpi);
+                            insideIsland = sideDock.lastRegionBox.contains((cur.x - sr.left) / sc, (cur.y - sr.top) / sc);
+                        }
                     } else if (card.taskbar.enabled && taskbar.window) {
                         RECT tr{};
-                        if (GetWindowRect(taskbar.window, &tr) && PtInRect(&tr, cur)) insideIsland = true;
+                        if (GetWindowRect(taskbar.window, &tr)) {
+                            const float sc = render_lifecycle::dpiScale(taskbar.dpi);
+                            const float x = (cur.x - tr.left) / sc, y = (cur.y - tr.top) / sc;
+                            insideIsland = taskbar.geom.card.contains(x, y) || taskbar.geom.capsule.contains(x, y);
+                        }
                     } else if (window) {
                         POINT cpt = cur;
                         if (ScreenToClient(window, &cpt)) {
@@ -3674,7 +4567,8 @@ struct Host {
                             }
                         }
                     }
-                    if (!insideIsland) {
+                    if (!insideIsland && !workbenchComposing && !menuLifecycle.isMenuActive()) {
+                        if (frame.workbenchOpen) closeWorkbench(false, false);
                         settings.tier = 0;
                         opening = false;
                         hovering = false;
@@ -3771,12 +4665,22 @@ struct Host {
             bool mainHiddenForSide = !shelfForceShow && (card.dockMode == L"Side" && card.dragToSideDock && !card.floating) &&
                 card.card != Card::notice && !snapPreviewTop && (sideShown || sideIdleHidden || islandQuietHidden);
             bool paused = !shelfForceShow && (suspended || mainHiddenForTaskbar || mainHiddenForSide || (!snapPreviewTop && islandQuietHidden));
+            const bool mainOpacityChanged = visibility.update(now, !paused,
+                fadeMusic && !shelfForceShow && !snapPreviewTop && !mainHiddenForSide && !mainHiddenForTaskbar);
+            frame.musicVisibility = paused ? 1.f : visibility.opacity();
+            const bool fadingOut = visibility.leaving() && settings.visible &&
+                renderer.fadeLastFrame(card.opacity * visibility.opacity());
+            if (fadingOut) {
+                if (GetCapture() == window) ReleaseCapture();
+                hoverEntering = hoverLeaving = false;
+                secondaryIslands.fadeLastFrames(card.opacity * visibility.opacity());
+            }
             frame.topSnapPreview = snapPreviewTop;
             if (snapPreviewTop) frame.dual = false; // 顶部预定位蓝框绝不渲染卫星岛轮廓
             if (mainHiddenForSide && sideShown) {
                 bool sdPlayingAnim = !sideStripMode && !card.idleState.stopMediaAnimation && frame.playing && card.card == Card::music && card.animation;
-                animate = ticking || sideMorphMoving || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
-                if (sideMorphMoving || frame.rippleAge < 0.82f) {
+                animate = ticking || sideMorphMoving || musicCardMoving || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
+                if (sideMorphMoving || musicCardMoving || frame.rippleAge < 0.82f) {
                     next = now + std::chrono::nanoseconds(8333333); // 120Hz 丝滑弹簧 Morph
                 } else if (sdPlayingAnim || ticking) {
                     next = now + std::chrono::nanoseconds(16666667); // 60Hz 平滑歌词滚动与波浪
@@ -3792,19 +4696,20 @@ struct Host {
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
                 const bool tbMeter = taskbar.expanded && showMusicPulse;
                 const bool tbParticles=tbPlayingAnim && taskbar.renderer.lyricParticlesActive(frame);
-                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles || tbMeter;
-                if (ticking || tbKaraoke || tbWaveAnim || tbParticles) {
+                animate = ticking || musicCardMoving || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles || tbMeter;
+                if (ticking || musicCardMoving || tbKaraoke || tbWaveAnim || tbParticles) {
                     next = now + std::chrono::nanoseconds(16666667);
                 } else if (animate) {
                     next = now + std::chrono::nanoseconds(33333333);
                 }
             }
             bool secondaryForceReset = false;
-            if (reset || paused) {
+            if (reset || (paused && !fadingOut)) {
                 if (renderer.active() && (reset || settings.visible)) {
                     if (paused || !dragging) {
                         if (GetCapture()==window) ReleaseCapture();
-                        frame.hover = frame.pressed = Control::none;
+                        frame.hover = Control::none;
+                        if (!frame.workbenchOpen || workbenchSurface() == window) frame.pressed = Control::none;
                         ShowWindow(window,SW_HIDE);
                     }
                     if (!reset) renderer.PauseRenderer();
@@ -3917,7 +4822,7 @@ struct Host {
             }
             const bool mainWarpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
             const bool secondaryWarpRetryDue = card.multiMonitor.enabled && secondaryIslands.hasPendingHardwareRecovery(nowMs);
-            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || secondaryWarpRetryDue || secondaryTopDragWake || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
+            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || secondaryWarpRetryDue || secondaryTopDragWake || mainOpacityChanged || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
                 try {
                     if (!renderer.active() || mainWarpRetryDue) {
                         position(false);
@@ -3973,13 +4878,15 @@ struct Host {
                         // 没数据的微件自动跳过不占坑，保证展开长条里每一格都是真实有效数据
                         auto effectiveCfg = buildEffectivePersistent(card);
                         const float satReserve = frame.dual ? 64.f : 0.f;
-                        effectiveCfg.stripMaxWidth = std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
+                        const float entryReserve = card.workbench ? WorkbenchLayout::entryExtent : 0.f;
+                        effectiveCfg.stripMaxWidth = std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve - entryReserve));
                         auto strip = persistent::buildStripTiles(effectiveCfg, monW);
                         if (!strip.tiles.empty()) {
                             frame.persistentShape = persistent::Shape::TierS_Strip;
                             frame.stripTiles = std::move(strip.tiles);
+                            for (auto& tile : frame.stripTiles) tile.x += entryReserve;
                             frame.stripOverflowCount = strip.overflowCount;
-                            compact = strip.totalWidthDip;
+                            compact = strip.totalWidthDip + entryReserve;
                         } else {
                             frame.persistentShape = persistent::Shape::TierS_Single;
                             frame.stripTiles.clear();
@@ -4027,61 +4934,20 @@ struct Host {
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
                     const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
-                    const MusicCardMode cfgMusicMode = parseMusicCardMode(card.musicCardMode);
-                    if (localMusicModeOverride.has_value() && *localMusicModeOverride == cfgMusicMode) {
-                        localMusicModeOverride.reset();
-                    }
-                    const MusicCardMode curMusicMode = activeMusicCardMode(card);
-                    if (curMusicMode != lastMusicMode) {
-                        prevMusicMode = lastMusicMode;
-                        lastMusicMode = curMusicMode;
-                        musicModeSwitchedAt = now;
-                        musicModeAnimActive = effectiveAnim;
-                        opening = true;
-                    }
-                    frame.musicCardMode = curMusicMode;
-                    frame.prevMusicCardMode = prevMusicMode;
-                    if (musicModeAnimActive && effectiveAnim) {
-                        constexpr float kModeAnimSec = 0.28f;
-                        const float sinceSwitch = std::chrono::duration<float>(now - musicModeSwitchedAt).count();
-                        if (sinceSwitch >= kModeAnimSec) {
-                            frame.musicModeMix = 1.f;
-                            prevMusicMode = curMusicMode;
-                            frame.prevMusicCardMode = curMusicMode;
-                            musicModeAnimActive = false;
-                        } else {
-                            frame.musicModeMix = std::clamp(sinceSwitch / kModeAnimSec, 0.f, 1.f);
-                        }
-                    } else {
-                        musicModeAnimActive = false;
-                        prevMusicMode = curMusicMode;
-                        frame.prevMusicCardMode = curMusicMode;
-                        frame.musicModeMix = 1.f;
-                    }
-                    // 纯歌词模式悬停浮层平滑驱动：鼠标移入 0.18s 淡入「名字 + 三大金刚」，移出 0.22s 回归纯净歌词
-                    bool lyricsHoverAnimating = false;
-                    if (musicDualCard && curMusicMode == MusicCardMode::LyricsOnly) {
-                        const float targetHover = (frame.hover != Control::none || frame.pressed != Control::none) ? 1.f : 0.f;
-                        if (effectiveAnim) {
-                            const float step = static_cast<float>(dt) / (targetHover > frame.lyricsHoverMix ? 0.18f : 0.22f);
-                            if (frame.lyricsHoverMix < targetHover) {
-                                frame.lyricsHoverMix = std::min(targetHover, frame.lyricsHoverMix + step);
-                            } else if (frame.lyricsHoverMix > targetHover) {
-                                frame.lyricsHoverMix = std::max(targetHover, frame.lyricsHoverMix - step);
-                            }
-                            if (std::abs(frame.lyricsHoverMix - targetHover) > 0.002f) {
-                                lyricsHoverAnimating = true;
-                            }
-                        } else {
-                            frame.lyricsHoverMix = targetHover;
-                        }
-                    } else {
-                        frame.lyricsHoverMix = 0.f;
-                    }
                     const double actW = static_cast<double>(ActivityLayout::widthFor(card.card));
                     const double actH = static_cast<double>(ActivityLayout::heightFor(card.card));
                     double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidthFor(curMusicMode)) : tier==2 ? actW : tier ? 404. : compact));
                     double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeightFor(curMusicMode)) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
+                    if (frame.workbenchOpen && !card.taskbar.enabled && !isSideMode) {
+                        float limit = canvasWidth - 28.f;
+                        MONITORINFO monitor{sizeof(monitor)};
+                        if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &monitor))
+                            limit = std::min(limit, static_cast<float>(monitor.rcWork.right - monitor.rcWork.left) / render_lifecycle::dpiScale(dpi) - 28.f);
+                        destination = std::min(WorkbenchLayout::widthFor(frame.workbenchView.page), std::max(120.f, limit));
+                        depth = destination * WorkbenchLayout::heightFor(frame.workbenchView.page) / WorkbenchLayout::widthFor(frame.workbenchView.page);
+                    }
+                    else if (card.workbench && tier == 0 && !frame.hiddenStrip && !hiddenMini && !card.mini && !isEdgePeekTop && !isCompactOsd && !isCompactDevice &&
+                        frame.persistentShape != persistent::Shape::TierS_Strip) destination = std::min<double>(canvasWidth - 28.f, destination + WorkbenchLayout::entryExtent);
                     double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? 24. : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
                     double targetY = frame.hiddenStrip ? std::max<double>(1.0, top - card.gap + 1.0) : (isEdgePeekTop ? 0.0 : static_cast<double>(top));
 
@@ -4170,7 +5036,7 @@ struct Host {
                         frame.miniAlpha = (!frame.hiddenStrip && (hiddenMini || card.mini) && tier != 2) ? 1.f : 0.f;
                         frame.cardAlpha = (!frame.hiddenStrip && tier == 2) ? 1.f : 0.f;
                     }
-                    if (musicModeAnimActive || lyricsHoverAnimating) moving = true;
+                    if (musicCardMoving) moving = true;
                     if (std::abs(switchSlide.position)>0.05 || std::abs(switchSlide.velocity)>0.05) {
                         moving |= switchSlide.step(0.0, dt, true, card.motion);
                         frame.switchOffset = static_cast<float>(switchSlide.position);
@@ -4179,21 +5045,22 @@ struct Host {
                         frame.switchOffset = 0.f;
                     }
                     settings.compactWidth = tier ? compact : frame.width;
-                    const bool continuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                    frame.age = continuousAnim ? elapsed(activity) : 8.f;
-                    frame.steadyTime = continuousAnim ? static_cast<float>(nowSec) : 0.f;
-                    frame.rippleAge = continuousAnim && card.card==Card::music ? elapsed(track) : 2.f;
                     applyHighContrastToFrame(frame, highContrastPalette);
                     frame.hasFocusRect = false;
-                    if (keyboardNav.isFocusActive()) {
+                    // 模式和壳体都可能晚于配置回报才收敛，焦点环与已连接的 UIA 客户端共用当前帧。
+                    const bool syncMusicTree = musicDualCard && (moving || morphing || dirty) &&
+                        (keyboardNav.isFocusActive() || (uiaHost && UiaClientsAreListening()));
+                    if (keyboardNav.isFocusActive() || syncMusicTree) {
                         const auto a11ySnap = buildAccessibilitySnapshot();
-                        const auto a11yTree = accessibility::buildSemanticTree(a11ySnap);
+                        auto a11yTree = buildAccessibilityTree(a11ySnap);
+                        if (syncMusicTree && a11ySnap.visible) keyboardNav.syncTree(a11yTree);
                         if (const auto* focused = keyboardNav.focusedNode(a11yTree)) {
                             const auto fr = accessibility::computeCanvasFocusRect(a11ySnap, focused);
                             frame.hasFocusRect = fr.visible;
                             frame.focusRect = fr.rect;
                             frame.focusRectRadius = fr.radius;
                         }
+                        if (syncMusicTree && uiaHost) uiaHost->syncTree(std::move(a11yTree), keyboardNav.focusedAutomationId(), true);
                     }
                     syncProgress();
                     if (!media && frame.playing && frame.age<8 && frame.pressed!=Control::seek) {
@@ -4216,7 +5083,15 @@ struct Host {
                         updateInputRegion(moving);
                     }
                     auto start = Clock::now();
-                    bool presented = renderer.draw(frame);
+                    frame.workbenchEntry = card.workbench && tier == 0 && card.card != Card::notice && !frame.hiddenStrip && !hiddenMini && frame.height >= 30.f
+                        ? WorkbenchLayout::entry({(canvasWidth - frame.width) * .5f, frame.posY, WorkbenchLayout::entryExtent, frame.height}, false) : Box{};
+                    if (frame.workbenchOpen && !card.taskbar.enabled && !isSideMode) syncWorkbenchEdit(window, dpi, workbenchPanel(window));
+                    Frame mainFrame = frame;
+                    if (card.taskbar.enabled || isSideMode) {
+                        mainFrame.workbenchOpen = mainFrame.workbenchPinned = mainFrame.workbenchEditing = false;
+                        mainFrame.workbenchEntry = {};
+                    }
+                    bool presented = renderer.draw(mainFrame);
                     if (presented) {
                         settings.residentIdle = isPureIdleStandby;
                         cpu += elapsed(start)*1000;
@@ -4253,6 +5128,7 @@ struct Host {
                         secondaryIslands.clearAll();
                     }
                     if (presented && !settings.visible.exchange(true)) {
+                        visibility.onFirstPresent(Clock::now());
                         ShowWindow(window,SW_SHOWNOACTIVATE);
                         SetEvent(settings.wake.value);
                     }
@@ -4358,10 +5234,17 @@ struct Host {
                 sample = Clock::now();
             }
             const auto waitNow = Clock::now();
+            const HWND workbenchWindow = workbenchSurface();
+            const bool homeVisible = frame.workbenchOpen && frame.workbenchView.page == WorkbenchPage::home && workbenchAvailable() &&
+                workbenchWindow && IsWindowVisible(workbenchWindow) != FALSE &&
+                (workbenchWindow != taskbar.window || !tbFullscreenSuppressed) &&
+                (workbenchWindow != sideDock.window || sideShown);
+            syncWorkbenchVisible(homeVisible);
             const auto toNs = [](Clock::time_point tp) -> std::int64_t {
                 return std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
             };
             std::optional<Clock::time_point> backoffWake = retireRendererAt;
+            if (!frame.workbenchActionMessage.empty() && (!backoffWake || workbenchActionMessageUntil < *backoffWake)) backoffWake = workbenchActionMessageUntil;
             if (renderRetry > waitNow && (!backoffWake || renderRetry < *backoffWake)) backoffWake = renderRetry;
             auto scheduleBackoffWake = [&](const render_lifecycle::RenderRecoveryState& state) {
                 if (!state.inBackoff(nowMs)) return;
@@ -4415,6 +5298,11 @@ struct Host {
             waitIn.nowNs = toNs(waitNow);
             waitIn.animationPaced = (!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown) || pacingDecision.secondaryPacingActive) && animate;
             waitIn.animationNextNs = toNs(next);
+            if (visibility.moving() || sideDock.visibility.moving() || taskbar.visibility.moving()) {
+                const auto fadeNext = toNs(now + std::chrono::nanoseconds(16'666'667));
+                waitIn.animationNextNs = waitIn.animationPaced ? std::min(waitIn.animationNextNs, fadeNext) : fadeNext;
+                waitIn.animationPaced = true;
+            }
             waitIn.hasRenderRetry = backoffWake.has_value();
             if (backoffWake) waitIn.renderRetryNs = toNs(*backoffWake);
             if (icon.hWnd && trayRecovery.isPending()) {
@@ -4439,8 +5327,8 @@ struct Host {
             waitIn.sideHoverEnterDeadlineNs = toNs(sideDock.hoverEnterAt + std::chrono::milliseconds(150));
             waitIn.sideHoverLeaving = sideDock.hoverLeaving;
             waitIn.sideHoverLeaveDeadlineNs = toNs(sideDock.hoverLeaveAt + std::chrono::milliseconds(380));
-            waitIn.quietHidePending = quiet && settings.tier == 0 && !noTrackQuiet && !islandQuietHidden;
-            waitIn.quietHideDeadlineNs = toNs(missing + std::chrono::milliseconds(3005));
+            waitIn.quietHidePending = musicGrace;
+            waitIn.quietHideDeadlineNs = toNs(musicHideAt);
             const auto bottomWait = host_idle::computeBottomHintWaitSchedule({
                 bottom.visible,
                 bottom.pausePolicy.active,
@@ -4472,11 +5360,56 @@ struct Host {
     }
 };
 
+static std::optional<accessibility::SemanticTree> workbenchSurfaceTree(
+    Host* owner, HWND window, UINT dpi, Box panel, Box entry, bool visible) {
+    if (!owner || !owner->frame.activity || !owner->frame.activity->workbench || !window) return std::nullopt;
+    if (!owner->frame.workbenchOpen && panel.width > 0.f && entry.width <= 0.f) return std::nullopt;
+    auto snap = owner->buildAccessibilitySnapshot();
+    snap.visible = visible;
+    snap.workbenchOpen = owner->frame.workbenchOpen;
+    snap.workbenchPanel = panel;
+    snap.workbenchEntry = entry;
+    snap.dpiScale = render_lifecycle::dpiScale(dpi);
+    POINT origin{};
+    ClientToScreen(window, &origin);
+    snap.windowScreenLeft = origin.x; snap.windowScreenTop = origin.y;
+    accessibility::SemanticTree tree;
+    tree.root.runtimeId = 1;
+    tree.root.automationId = L"dotisle.workbench.surface";
+    tree.root.name = L"点屿工作台";
+    tree.root.controlType = accessibility::ControlType::Pane;
+    tree.root.invokable = false;
+    tree.root.offscreen = !visible;
+    Box root = panel.width > 0.f ? panel : (window == owner->taskbar.window ? owner->taskbar.geom.capsule : owner->sideDock.lastRegionBox);
+    if (window == owner->taskbar.window && panel.width > 0.f) {
+        const auto capsule = owner->taskbar.geom.capsule;
+        const float right = std::max(root.left + root.width, capsule.left + capsule.width);
+        const float bottomEdge = std::max(root.top + root.height, capsule.top + capsule.height);
+        root.left = std::min(root.left, capsule.left); root.top = std::min(root.top, capsule.top);
+        root.width = right - root.left; root.height = bottomEdge - root.top;
+    }
+    tree.root.bounds = accessibility::detail::toScreenRectFromCanvas(snap, root.left, root.top, root.width, root.height);
+    accessibility::appendWorkbenchNodes(tree, snap);
+    if (!snap.workbenchOpen) {
+        accessibility::SemanticNode legacy;
+        legacy.automationId = L"dotisle.workbench.legacy";
+        legacy.name = panel.width > 0.f ? L"收起当前活动" : L"展开当前活动";
+        legacy.actionKind = panel.width > 0.f ? accessibility::NodeActionKind::CollapseIsland : accessibility::NodeActionKind::ExpandIsland;
+        Box contents = window == owner->taskbar.window ? owner->taskbar.geom.capsule : owner->sideDock.place.capsule;
+        if (window == owner->taskbar.window) { contents.left += WorkbenchLayout::entryExtent; contents.width -= WorkbenchLayout::entryExtent; }
+        else { contents.top += WorkbenchLayout::entryExtent; contents.height -= WorkbenchLayout::entryExtent; }
+        if (panel.width > 0.f) contents = panel;
+        legacy.bounds = accessibility::detail::toScreenRectFromCanvas(snap, contents.left, contents.top, contents.width, contents.height);
+        accessibility::detail::appendNode(tree, std::move(legacy));
+    }
+    return tree;
+}
+
 void TaskbarHost::ensureUiaHost() {
     if (uiaHost || !window) return;
     uiaHost = std::make_unique<accessibility::IslandUiaHost>(
         window,
-        [this](const accessibility::SemanticNode& node) {
+        accessibility::IslandUiaCallbacks{[this](const accessibility::SemanticNode& node) {
             if (!owner) return;
             if (node.actionKind == accessibility::NodeActionKind::ExpandIsland && !expanded) {
                 owner->action(1);
@@ -4485,14 +5418,23 @@ void TaskbarHost::ensureUiaHost() {
             } else {
                 owner->dispatchAccessibilityAction(node);
             }
-        });
+        }, [this](const std::wstring& id) {
+            if (!owner) return;
+            owner->workbenchTakeFocus(window);
+            const auto tree = buildSurfaceTree(L"");
+            keyboardNav.enterFocus(tree, id);
+            if (const auto* node = tree.findByAutomationId(id); node &&
+                node->actionKind == accessibility::NodeActionKind::Workbench && node->actionIndex == static_cast<int32_t>(WorkbenchAction::edit))
+                owner->invokeWorkbench(*node, window);
+            syncAccessibility(L"", true);
+        }});
 }
 
 void SideDockHost::ensureUiaHost() {
     if (uiaHost || !window) return;
     uiaHost = std::make_unique<accessibility::IslandUiaHost>(
         window,
-        [this](const accessibility::SemanticNode& node) {
+        accessibility::IslandUiaCallbacks{[this](const accessibility::SemanticNode& node) {
             if (!owner) return;
             if (node.actionKind == accessibility::NodeActionKind::ExpandIsland && !expanded) {
                 owner->action(1);
@@ -4501,7 +5443,16 @@ void SideDockHost::ensureUiaHost() {
             } else {
                 owner->dispatchAccessibilityAction(node);
             }
-        });
+        }, [this](const std::wstring& id) {
+            if (!owner) return;
+            owner->workbenchTakeFocus(window);
+            const auto tree = buildSurfaceTree(L"");
+            keyboardNav.enterFocus(tree, id);
+            if (const auto* node = tree.findByAutomationId(id); node &&
+                node->actionKind == accessibility::NodeActionKind::Workbench && node->actionIndex == static_cast<int32_t>(WorkbenchAction::edit))
+                owner->invokeWorkbench(*node, window);
+            syncAccessibility(L"", true);
+        }});
 }
 
 LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
@@ -4510,6 +5461,31 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     Host& host = *self->owner;
     const float scale = render_lifecycle::dpiScale(self->dpi);
     switch (message) {
+    case WM_CONTEXTMENU:
+        if (host.frame.workbenchOpen) { host.trayMenu(); return 0; }
+        break;
+    case WM_COMMAND:
+        if (host.workbenchCommand(wp, lp)) return 0;
+        break;
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC:
+        if (reinterpret_cast<HWND>(lp) == host.workbenchEdit) {
+            SetTextColor(reinterpret_cast<HDC>(wp), RGB(238, 240, 246));
+            SetBkColor(reinterpret_cast<HDC>(wp), RGB(26, 28, 33));
+            return reinterpret_cast<LRESULT>(host.workbenchBrush);
+        }
+        break;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) host.workbenchReleaseFocus(false);
+        break;
+    case WM_NCHITTEST:
+        if (!self->visibility.acceptsInput()) return HTTRANSPARENT;
+        if (host.frame.activity && host.frame.activity->workbench && host.frame.activity->persistent.globalClickThrough &&
+            host.workbenchFocusWindow != hwnd) return HTTRANSPARENT;
+        if (host.frame.workbenchOpen && host.workbenchSurface() == hwnd) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (ScreenToClient(hwnd, &point)) return host.workbenchInputAt(hwnd, point.x / scale, point.y / scale) ? HTCLIENT : HTTRANSPARENT;
+        }
+        break;
     case WM_GETOBJECT:
         if (self->uiaHost) {
             self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", false);
@@ -4520,6 +5496,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         if (self->uiaHost) self->uiaHost->drainPendingActions();
         return 0;
     case WM_KEYDOWN: {
+        if (host.handleWorkbenchKey(hwnd, wp)) return 0;
         const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
         if (key != accessibility::KeyboardKey::Unknown) {
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -4584,6 +5561,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     case WM_RBUTTONUP:
         // 与顶部灵动岛右键隐藏逻辑完全一致：未展开时右键隐藏/恢复，展开时弹出菜单
         if (!self->expanded && host.frame.activity->card != Card::notice) {
+            host.closeWorkbench(false, false);
             host.settings.tier = 0;
             host.opening = false;
             host.activity = Clock::now();
@@ -4600,6 +5578,12 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         host.dirty = true;
         return 0;
     case WM_CAPTURECHANGED:
+        if (host.workbenchPressedWindow == hwnd) {
+            if (host.frame.pressed == Control::seek) host.frame.pressed = Control::none;
+            host.workbenchPressed.reset();
+            host.workbenchPressedWindow = nullptr;
+            host.workbenchSeek.clear();
+        }
         self->dragging = false;
         host.snapPreviewTop = false;
         host.snapPreviewEdge = 0;
@@ -4612,6 +5596,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     case WM_MOUSEMOVE: {
         float x = GET_X_LPARAM(lp) / scale;
         float y = GET_Y_LPARAM(lp) / scale;
+        if (host.pointerWorkbench(hwnd, message, x, y)) return 0;
         self->hasCursor = true;
         self->cursorX = x;
         self->cursorY = y;
@@ -4630,19 +5615,24 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             }
             host.dirty = true;
         }
+        const auto fit = host.expandedFit(self->geom.card.width, self->geom.card.height);
+        const float tbCardX = fit.localX(x - self->geom.card.left);
+        const float tbCardY = fit.localY(y - self->geom.card.top);
+        const auto mode = host.visibleMusicMode();
+        const MusicLayout layout(MusicLayout::expandedWidthFor(mode), scale, mode);
         Control hit = Control::none;
         if (inCard) {
-            float cx = x - self->geom.card.left;
-            float cy = y - self->geom.card.top;
-            MusicLayout layout(self->geom.card.width, scale, host.activeMusicCardMode(card));
-            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
-            else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
+            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, tbCardX, tbCardY);
+            else hit = card.panel ? panelHit(*card.panel, tbCardX, tbCardY) : layout.hit(tbCardX, tbCardY, host.frame.lyricsHoverMix);
         } else if (inCapsule) {
             hit = Control::surface;
-            bool hasTrack = card.card == Card::music && card.idleState.phase != idle::Phase::Idle &&
-                (!host.frame.live || !host.frame.live->key.empty());
+            const bool hasTrack = card.card == Card::music && (!host.frame.live ||
+                host.frame.live->canPresentMusic(card.hidePaused) ||
+                (!host.frame.live->key.empty() && card.idleState.phase != idle::Phase::Idle));
             if (hasTrack && self->hovered && self->geom.showControls) {
-                for (const auto& [ctrl, box] : taskbarWidgetButtons(self->geom.capsule)) {
+                Box contents = self->geom.capsule;
+                if (self->workbenchEntry.width > 0.f) { contents.left += WorkbenchLayout::entryExtent; contents.width -= WorkbenchLayout::entryExtent; }
+                for (const auto& [ctrl, box] : taskbarWidgetButtons(contents)) {
                     if (box.contains(x, y)) { hit = ctrl; break; }
                 }
             }
@@ -4650,8 +5640,6 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         const auto tbMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
         hit = media_guard::filterLiveMediaControlHit(hit, tbMediaGuardCtx);
         const bool tbShelfCard = self->expanded && inCard && card.card == Card::extension && card.id == L"shelf:main";
-        const float tbCardX = x - self->geom.card.left;
-        const float tbCardY = y - self->geom.card.top;
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
@@ -4827,11 +5815,9 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.dirty = true;
         }
         if (self->pressed == Control::seek && inCard) {
-            MusicLayout layout(self->geom.card.width, scale, host.activeMusicCardMode(card));
-            float cx = x - self->geom.card.left;
             float left = card.panel ? card.panel->boxes[6].left + 4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width - 8 : layout.railWidth;
-            host.frame.progress = std::clamp((cx - left) / std::max(length, 1.f), 0.f, 1.f);
+            host.frame.progress = std::clamp((tbCardX - left) / std::max(length, 1.f), 0.f, 1.f);
             if (!host.media) host.settings.seconds = static_cast<int>(std::round(host.frame.progress * host.frame.duration));
             host.dirty = true;
         }
@@ -4952,6 +5938,31 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     Host& host = *self->owner;
     const float scale = render_lifecycle::dpiScale(self->dpi);
     switch (message) {
+    case WM_CONTEXTMENU:
+        if (host.frame.workbenchOpen) { host.trayMenu(); return 0; }
+        break;
+    case WM_COMMAND:
+        if (host.workbenchCommand(wp, lp)) return 0;
+        break;
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC:
+        if (reinterpret_cast<HWND>(lp) == host.workbenchEdit) {
+            SetTextColor(reinterpret_cast<HDC>(wp), RGB(238, 240, 246));
+            SetBkColor(reinterpret_cast<HDC>(wp), RGB(26, 28, 33));
+            return reinterpret_cast<LRESULT>(host.workbenchBrush);
+        }
+        break;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) host.workbenchReleaseFocus(false);
+        break;
+    case WM_NCHITTEST:
+        if (!self->visibility.acceptsInput()) return HTTRANSPARENT;
+        if (host.frame.activity && host.frame.activity->workbench && host.frame.activity->persistent.globalClickThrough &&
+            host.workbenchFocusWindow != hwnd) return HTTRANSPARENT;
+        if (host.frame.workbenchOpen && host.workbenchSurface() == hwnd) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (ScreenToClient(hwnd, &point)) return host.workbenchInputAt(hwnd, point.x / scale, point.y / scale) ? HTCLIENT : HTTRANSPARENT;
+        }
+        break;
     case WM_GETOBJECT:
         if (self->uiaHost) {
             self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", false);
@@ -4962,6 +5973,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (self->uiaHost) self->uiaHost->drainPendingActions();
         return 0;
     case WM_KEYDOWN: {
+        if (host.handleWorkbenchKey(hwnd, wp)) return 0;
         const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
         if (key != accessibility::KeyboardKey::Unknown) {
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -5027,6 +6039,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     case WM_RBUTTONUP:
         // 与顶部灵动岛右键隐藏逻辑完全一致：未展开时右键隐藏/恢复，展开时弹出菜单
         if (!self->expanded && host.frame.activity->card != Card::notice) {
+            host.closeWorkbench(false, false);
             host.settings.tier = 0;
             host.opening = false;
             host.activity = Clock::now();
@@ -5039,7 +6052,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         self->hovered = false;
         self->hasCursor = false;
         self->hoverEntering = false;
-        if (self->expanded) {
+        if (!host.frame.workbenchOpen && self->expanded && host.frame.activity && host.frame.activity->sideDock.expandTrigger == L"Hover") {
             self->hoverLeaving = true;
             self->hoverLeaveAt = Clock::now();
         }
@@ -5047,6 +6060,12 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         host.dirty = true;
         return 0;
     case WM_CAPTURECHANGED:
+        if (host.workbenchPressedWindow == hwnd) {
+            if (host.frame.pressed == Control::seek) host.frame.pressed = Control::none;
+            host.workbenchPressed.reset();
+            host.workbenchPressedWindow = nullptr;
+            host.workbenchSeek.clear();
+        }
         self->dragging = false;
         host.snapPreviewTop = false;
         host.snapPreviewTaskbar = false;
@@ -5058,12 +6077,14 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     case WM_MOUSEMOVE: {
         float x = GET_X_LPARAM(lp) / scale;
         float y = GET_Y_LPARAM(lp) / scale;
+        if (host.pointerWorkbench(hwnd, message, x, y)) return 0;
         self->hasCursor = true;
         self->cursorX = x;
         self->cursorY = y;
         const auto& card = *host.frame.activity;
         bool inCapsule = self->place.capsule.contains(x, y);
-        bool inCard = self->expanded && self->place.card.contains(x, y);
+        const auto& shell = self->lastRegionBox;
+        const bool inCard = self->expanded && shell.contains(x, y);
         if (!self->hovered && (inCapsule || inCard)) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
@@ -5187,21 +6208,21 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         }
 
         // 展开态标准横向卡片命中与交互（与主岛 / TaskbarHost 共享媒体守卫）
+        const auto fit = host.expandedFit(shell.width, shell.height);
+        const float sdCardX = fit.localX(x - shell.left);
+        const float sdCardY = fit.localY(y - shell.top);
+        const auto mode = host.visibleMusicMode();
+        const MusicLayout layout(MusicLayout::expandedWidthFor(mode), scale, mode);
         Control hit = Control::none;
         if (inCard) {
-            float cx = x - self->place.card.left;
-            float cy = y - self->place.card.top;
-            MusicLayout layout(self->place.card.width, scale, host.activeMusicCardMode(card));
-            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
-            else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
+            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, sdCardX, sdCardY);
+            else hit = card.panel ? panelHit(*card.panel, sdCardX, sdCardY) : layout.hit(sdCardX, sdCardY, host.frame.lyricsHoverMix);
         } else if (inCapsule) {
             hit = Control::surface;
         }
         const auto sdMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
         hit = media_guard::filterLiveMediaControlHit(hit, sdMediaGuardCtx);
         const bool sdShelfCard = self->expanded && inCard && card.card == Card::extension && card.id == L"shelf:main";
-        const float sdCardX = x - self->place.card.left;
-        const float sdCardY = y - self->place.card.top;
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
@@ -5300,11 +6321,9 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.dirty = true;
         }
         if (self->pressed == Control::seek && inCard) {
-            MusicLayout layout(self->place.card.width, scale, host.activeMusicCardMode(card));
-            float cx = x - self->place.card.left;
             float left = card.panel ? card.panel->boxes[6].left + 4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width - 8 : layout.railWidth;
-            host.frame.progress = std::clamp((cx - left) / std::max(length, 1.f), 0.f, 1.f);
+            host.frame.progress = std::clamp((sdCardX - left) / std::max(length, 1.f), 0.f, 1.f);
             if (!host.media) host.settings.seconds = static_cast<int>(std::round(host.frame.progress * host.frame.duration));
             host.dirty = true;
         }

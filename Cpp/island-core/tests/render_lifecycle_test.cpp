@@ -349,6 +349,67 @@ void testHostPresentationGatePreventsBlankFlash() {
     ++g_passed;
 }
 
+void testMusicVisibilityTransitions() {
+    using namespace std::chrono_literals;
+    using Fade = rl::MusicVisibility;
+    const Fade::Time start{};
+    Fade fade;
+    CHECK(!fade.update(start, false, true));
+    CHECK(!fade.moving() && !fade.leaving());
+    CHECK(fade.opacity() == 0.f);
+
+    fade.update(start, true, true);
+    CHECK(fade.moving() && !fade.leaving());
+    CHECK(!fade.acceptsInput());
+    CHECK(fade.opacity() == 0.f);
+    // 冷启动耗时超过动画时长，仍从真正展示的第一帧开始。
+    const auto first = start + 320ms;
+    fade.onFirstPresent(first);
+    CHECK(fade.update(first + 20ms, true, true));
+    CHECK(fade.acceptsInput());
+    CHECK(fade.opacity() > 0.f && fade.opacity() < 1.f);
+    for (int ms = 21; ms <= 180; ++ms) {
+        const float previous = fade.opacity();
+        fade.update(first + std::chrono::milliseconds(ms), true, true);
+        CHECK(fade.opacity() >= previous && fade.opacity() <= 1.f);
+    }
+    CHECK(!fade.moving() && fade.opacity() == 1.f);
+    CHECK(!fade.update(first + 1s, true, true));
+
+    const auto stop = first + 2s;
+    fade.update(stop, false, true);
+    CHECK(fade.leaving());
+    CHECK(!fade.acceptsInput());
+    for (int ms = 1; ms <= 75; ++ms) {
+        const float previous = fade.opacity();
+        CHECK(fade.update(stop + std::chrono::milliseconds(ms), false, true));
+        CHECK(fade.opacity() < previous && fade.opacity() > 0.f);
+    }
+    const float interrupted = fade.opacity();
+    fade.update(stop + 75ms, true, true);
+    CHECK(!fade.leaving() && fade.opacity() == interrupted);
+    CHECK(fade.acceptsInput());
+    fade.update(stop + 100ms, true, true);
+    CHECK(fade.opacity() > interrupted && fade.opacity() < 1.f);
+    const float partial = fade.opacity();
+    fade.update(stop + 100ms, false, true);
+    CHECK(fade.leaving() && fade.opacity() == partial);
+    fade.update(stop + 250ms, false, true);
+    CHECK(!fade.leaving() && !fade.moving() && fade.opacity() == 0.f);
+
+    // 其他活动直接接管。强制隐藏和减少动态效果均应立即落稳。
+    fade.update(stop + 300ms, true, false);
+    CHECK(fade.opacity() == 1.f && !fade.moving());
+    fade.update(stop + 310ms, false, true);
+    CHECK(!fade.leaving() && fade.opacity() == 0.f);
+    fade.update(stop + 400ms, true, true);
+    fade.update(stop + 500ms, true, true);
+    CHECK(fade.moving());
+    fade.update(stop + 510ms, false, false);
+    CHECK(!fade.moving() && fade.opacity() == 0.f);
+    ++g_passed;
+}
+
 void testRuntimeDpiChangeAndInputRegionScaling() {
     // Sanitize boundary DPI values
     CHECK(rl::sanitizeDpi(0) == 96u);
@@ -753,6 +814,7 @@ int main() {
     testSystemLifecycleEventsPowerSessionRdpDrag();
     testTopologyCacheHotplugImmediateCleanup();
     testHostPresentationGatePreventsBlankFlash();
+    testMusicVisibilityTransitions();
     testRuntimeDpiChangeAndInputRegionScaling();
     testModalMenuLifecycleUnwindOnShutdown();
     testLyricsPipeLineBufferAndTimeout();

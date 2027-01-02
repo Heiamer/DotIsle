@@ -25,6 +25,7 @@
 #include "ipc_snapshot_cache.h"
 #include "async_telemetry.h"
 #include "diagnostics_core.h"
+#include "workbench_audio.h"
 #include "module_management.h"
 #include "module_inspect.h"
 #include <map>
@@ -138,6 +139,29 @@ private:
     int hydrationDrankMl = 0;
     Text hydrationDate;
     Tasks tasks;
+    struct WorkbenchSubmission {
+        Text command, input;
+        std::shared_ptr<const Settings::QuickReply> reply;
+    };
+    unsigned workbenchRequest = 0;
+    unsigned workbenchClosedRequest = 0;
+    bool workbenchActive = false;
+    bool workbenchVisible = false;
+    ULONGLONG nextWorkbenchSample = 0;
+    async_telemetry::AsyncLatestWorker<workbench_audio::Request,workbench_audio::Snapshot> workbenchWorker;
+    workbench_audio::Snapshot workbenchReadings;
+    std::vector<int> workbenchCpuHistory;
+    std::vector<int> workbenchMemHistory;
+    void setWorkbenchVisible(bool visible);
+    void requestWorkbenchSample(ULONGLONG now);
+    Text workbenchToken, workbenchTimerId;
+    Text workbenchMeetingId;
+    ULONGLONG workbenchMeetingAt = 0;
+    std::deque<WorkbenchSubmission> workbenchSubmissions;
+    std::map<Text, ULONGLONG> workbenchSnoozes;
+    bool workbenchEnabled() const;
+    void clearWorkbench();
+    void workbenchInput(const Settings::Input& event);
     Extensions extensions;
     plugin_cards::Registry pluginCards;
     void configurePluginCards();

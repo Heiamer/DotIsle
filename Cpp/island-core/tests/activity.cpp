@@ -521,6 +521,36 @@ static void checkTasks() {
     expect(!tasks.list().GetObjectAt(0).GetNamedBoolean(L"completed"),"daily reset");
     tasks.quick(L"quickReminderPreview",Object::Parse(LR"({"text":"20分钟后喝水"})"),result);
     expect(field(result,L"date")==L"2028-03-02" && field(result,L"time")==L"00:15","relative reminder");
+    Tasks plain;
+    plain.today = L"2028-02-28";
+    plain.now = L"23:55";
+    for (unsigned index=0; index<14; ++index) {
+        Object saved;
+        plain.operate(L"todoSave",Object::Parse(LR"({"title":"普通待办"})"),saved);
+        id = field(saved,L"id");
+    }
+    Activity card;
+    plain.present(card,id);
+    expect(card.todoRows.size()==12 && card.todoRows.front().id==id,"新待办必须置于可见首行");
+    Object snooze;
+    snooze.SetNamedValue(L"id",str(id));
+    snooze.SetNamedValue(L"minutes",num(10));
+    plain.operate(L"todoSnooze",snooze,result);
+    expect(field(plain.list().GetObjectAt(13),L"snoozeUntil")==L"2028-02-29 00:05","无时间待办从当前时刻延后");
+    plain.present(card,id);
+    expect(card.todoRows.front().clock==L"00:05","延后时间发布到待办摘要");
+    Object workbenchDraft;
+    plain.quick(L"quickReminderPreview",Object::Parse(LR"({"text":"20分钟后喝水"})"),workbenchDraft,true);
+    Object forged;
+    forged.SetNamedValue(L"previewToken",workbenchDraft.Lookup(L"previewToken"));
+    forged.SetNamedValue(L"clientRequestId",str(L"伪造跨窗口请求"));
+    forged.SetNamedValue(L"previewScope",str(L"workbench"));
+    try { plain.quick(L"quickReminderCommit",forged,result); throw std::runtime_error("外部字段不能切换速记归属"); }
+    catch (const wchar_t*) {}
+    plain.drafts.back().expiry = 0;
+    plain.quick(L"quickReminderPreview",Object::Parse(LR"({"text":"明天8:00出门"})"),result);
+    try { plain.quick(L"quickReminderCommit",forged,result,true); throw std::runtime_error("过期预览不能保存"); }
+    catch (const wchar_t*) {}
 }
 
 static void checkTracking() {
@@ -1180,6 +1210,325 @@ static void checkBackupResetAndClipboardSync() {
     DestroyWindow(host);
 }
 
+static void checkReturnAfterNotice() {
+    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "创建通知退场测试窗口");
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.notice_return";
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.live.store(std::make_shared<Playback>());
+        Model model(server, host);
+        Object response;
+        auto showNotice = [&] {
+            model.dispatch(L"notificationPreview", Object{}, response);
+            expect(server.activity.load()->card == Card::notice, "临时通知必须可见");
+        };
+        auto checkIdle = [&] {
+            Object state;
+            model.snapshot(state);
+            expect(state.GetNamedArray(L"components").Size() == 0 && field(state, L"activeComponent").empty(),
+                   "无活动时不能选中音乐");
+            expect(server.tier == 0, "通知结束后清除空卡片的展开状态");
+        };
+
+        showNotice();
+        model.dispatch(L"expand", nil(), response);
+        model.dispatch(L"dismissNotice", nil(), response);
+        checkIdle();
+
+        Playback track;
+        track.ready = true;
+        track.key = L"已连接的播放器";
+        expect(!track.canPresentMusic(false), "没有曲目的空会话不可展示");
+        track.title = L"测试曲目";
+        expect(track.canPresentMusic(false) && !track.canPresentMusic(true), "暂停展示遵从用户设置");
+        track.playing = true;
+        server.live.store(std::make_shared<Playback>(track));
+        model.dispatch(L"expand", nil(), response);
+        showNotice();
+        model.dispatch(L"dismissNotice", nil(), response);
+        expect(server.activity.load()->componentCount == 1 && server.activity.load()->card == Card::music && server.tier == 2,
+               "播放中恢复原展开卡片");
+        showNotice();
+        track.playing = false;
+        server.live.store(std::make_shared<Playback>(track));
+        model.dispatch(L"dismissNotice", nil(), response);
+        checkIdle();
+
+        model.dispatch(L"timerCreate", Object::Parse(LR"({"mode":"countdown","duration":90})"), response);
+        showNotice();
+        model.dispatch(L"dismissNotice", nil(), response);
+        expect(server.activity.load()->card == Card::timer && server.tier == 2, "通知离开后回到计时器");
+        Object state;
+        model.snapshot(state);
+        auto timer = state.GetNamedArray(L"timers").GetObjectAt(0);
+        auto remove = Object::Parse(LR"({"action":"delete"})");
+        remove.SetNamedValue(L"id", timer.Lookup(L"id"));
+        remove.SetNamedValue(L"revision", timer.Lookup(L"revision"));
+        model.dispatch(L"timerAction", remove, response);
+        checkIdle();
+    }
+    DestroyWindow(host);
+}
+
+static void checkWorkbenchModel() {
+    const auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-workbench-");
+    std::filesystem::create_directories(root);
+    const auto previousStore = environment(L"DOTISLE_TEST_STORE");
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",L"1");
+    struct Cleanup {
+        Path root;
+        Text previous;
+        ~Cleanup() {
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",previous.empty() ? nullptr : previous.c_str());
+            std::error_code error;
+            std::filesystem::remove_all(root,error);
+        }
+    } cleanup{root,previousStore};
+    const auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(host!=nullptr,"创建工作台模型测试窗口");
+    Text todoId,timerId;
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.workbench";
+        server.data = root;
+        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.live.store(std::make_shared<Playback>());
+        Model model(server,host);
+        auto update = [&](View key,bool on) {
+            Object value,response;
+            value.SetNamedValue(L"key",str(key));
+            value.SetNamedValue(L"value",flag(on));
+            model.dispatch(L"update",value,response);
+        };
+        auto send = [&](View command,View text = {},double revision = 0) {
+            expect(server.send(Text(command),Text(text),revision),"工作台动作入队");
+            model.input();
+        };
+        auto readState = [&] { Object state; model.snapshot(state); return state; };
+        expect(!server.activity.load()->workbench,"非常驻不发布工作台");
+        update(L"IslandKeepVisibleEnabled",true);
+        update(L"TodoIslandEnabled",true);
+        expect(server.activity.load()->workbench && server.activity.load()->workbench->todos.empty(),"空闲仍发布真实空态");
+        SYSTEMTIME local{};
+        GetLocalTime(&local);
+        const auto calendarMonth = std::chrono::year(static_cast<int>(local.wYear))/std::chrono::month(local.wMonth);
+        const auto& calendarSnapshot = *server.activity.load()->workbench;
+        expect(calendarSnapshot.todosEnabled && calendarSnapshot.dayOfMonth==local.wDay && !calendarSnapshot.dateLabel.empty(),"工作台发布真实日期");
+        expect(calendarSnapshot.firstWeekday==static_cast<int>((std::chrono::weekday(std::chrono::sys_days(calendarMonth/std::chrono::day(1))).c_encoding()+6)%7) &&
+               calendarSnapshot.daysInMonth==static_cast<int>(static_cast<unsigned>(std::chrono::year_month_day_last(calendarMonth/std::chrono::last).day())),
+               "月份网格以周一为首列并保留真实天数");
+        expect(calendarSnapshot.daysInPreviousMonth==static_cast<int>(static_cast<unsigned>(std::chrono::year_month_day_last((calendarMonth-std::chrono::months(1))/std::chrono::last).day())),
+               "月初周历保留真实上月天数");
+        expect(static_cast<unsigned>(std::chrono::year_month_day_last((std::chrono::year(2027)/std::chrono::January-std::chrono::months(1))/std::chrono::last).day())==31u,
+               "一月周历跨年上月为31天");
+        const auto initialSelected = field(readState(),L"activeComponent");
+        const auto initialTier = server.tier.load();
+        Object response;
+        // 已有普通计时器继续保留，工作台创建不改底层选择和层级。
+        model.dispatch(L"timerCreate",Object::Parse(LR"({"mode":"stopwatch","startPaused":true})"),response);
+        const auto selected = field(readState(),L"activeComponent");
+        const auto tier = server.tier.load();
+        const Text longTitle(100,L'长');
+        send(L"workbenchAdd",longTitle,1);
+        expect(server.workbenchReply.load()->saved && server.workbenchReply.load()->request==1,"普通待办独立回执");
+        todoId = server.activity.load()->workbench->todos.front().id;
+        send(L"workbenchAdd",longTitle,1);
+        expect(readState().GetNamedArray(L"todos").Size()==1,"重复普通待办提交只保存一次");
+        send(L"workbenchFocus",todoId);
+        timerId = server.activity.load()->workbench->timerId;
+        expect(server.activity.load()->workbench->timerValue==L"25:00" && server.activity.load()->workbench->timerRunning,"长待办能启动25分钟专注");
+        expect(server.activity.load()->workbench->timerProgress==0.f,"新专注进度来自原计时服务");
+        expect(field(readState(),L"activeComponent")==selected && server.tier==tier,"工作台动作保留既有卡片选择");
+        send(L"workbenchFocus",todoId);
+        expect(readState().GetNamedArray(L"timers").Size()==2,"重复专注复用未结束计时器");
+        const auto revision = server.activity.load()->workbench->timerRevision;
+        send(L"workbenchTimer",timerId,revision);
+        expect(!server.activity.load()->workbench->timerRunning && server.activity.load()->workbench->timerAction==L"resume","工作台暂停");
+        send(L"workbenchTimer",timerId,revision);
+        expect(!server.activity.load()->workbench->timerRunning && !server.workbenchActionReply.load()->message.empty(),"重复旧版本不反向切换");
+        send(L"workbenchTimer",timerId,server.activity.load()->workbench->timerRevision);
+        expect(server.activity.load()->workbench->timerRunning,"工作台继续");
+        send(L"quickParse",L"明天8:00独立提醒",80);
+        const auto quickReply = server.quickReply.load();
+        send(L"workbenchParse",L"明天8:00工作台提醒",2);
+        auto preview = server.workbenchReply.load();
+        expect(!preview->token.empty() && server.quickReply.load()==quickReply,"工作台预览不串独立速记");
+        send(L"workbenchTimer",timerId,server.activity.load()->workbench->timerRevision);
+        expect(server.workbenchReply.load()==preview,"成功动作不覆盖编辑回执");
+        send(L"workbenchTimer",timerId,revision);
+        expect(server.workbenchReply.load()==preview,"失败动作也不覆盖编辑回执");
+        send(L"workbenchParse",L"明天9:00新预览",3);
+        const auto currentPreview = server.workbenchReply.load();
+        send(L"workbenchSave",preview->token,4);
+        expect(!server.workbenchReply.load()->saved,"旧预览不能提交");
+        send(L"workbenchSave",currentPreview->token,5);
+        send(L"workbenchSave",currentPreview->token,5);
+        expect(server.workbenchReply.load()->saved && readState().GetNamedArray(L"todos").Size()==2,"提醒重复提交只保存一次");
+        expect(server.activity.load()->workbench->todos.front().title==L"新预览","提醒提交置于可见首行");
+        send(L"workbenchSnooze",todoId);
+        const auto snoozed = readState().GetNamedArray(L"todos").GetObjectAt(0);
+        send(L"workbenchSnooze",todoId);
+        expect(field(readState().GetNamedArray(L"todos").GetObjectAt(0),L"snoozeUntil")==field(snoozed,L"snoozeUntil"),"延后连点只处理一次");
+        send(L"workbenchComplete",todoId);
+        send(L"workbenchComplete",todoId);
+        expect(readState().GetNamedArray(L"todos").GetObjectAt(0).GetNamedBoolean(L"completed"),"无时间待办完成持久化");
+        Playback track;
+        track.key = L"测试播放器"; track.title = L"测试曲目"; track.playing = true;
+        server.live.store(std::make_shared<Playback>(track));
+        send(L"refresh");
+        expect(server.activity.load()->workbench.has_value(),"音乐期间保持工作台摘要");
+        model.dispatch(L"notificationPreview",Object{},response);
+        expect(server.activity.load()->card==Card::notice && server.activity.load()->workbench,"通知覆盖保留工作台摘要");
+        model.dispatch(L"dismissNotice",nil(),response);
+        const auto icsPath = root/L"日程.ics";
+        const auto start = std::chrono::system_clock::now()+std::chrono::hours(2);
+        {
+            std::ofstream ics(icsPath,std::ios::binary);
+            ics << "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:workbench-next-meeting\r\nSUMMARY:下一场日程\r\nDTSTART:"
+                << std::format("{:%Y%m%dT%H%M%S}Z",std::chrono::floor<std::chrono::seconds>(start))
+                << "\r\nDTEND:" << std::format("{:%Y%m%dT%H%M%S}Z",std::chrono::floor<std::chrono::seconds>(start+std::chrono::minutes(30)))
+                << "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        }
+        model.dispatch(L"calendarConfigure",Object::Parse(LR"({"enabled":true})"),response);
+        auto calendarSource = Object::Parse(LR"({"id":"workbench-local","name":"测试日程","kind":"file"})");
+        calendarSource.SetNamedValue(L"url",str(icsPath.wstring()));
+        model.dispatch(L"calendarSourceAdd",calendarSource,response);
+        expect(server.activity.load()->workbench->meetingId==L"workbench-next-meeting" &&
+               server.activity.load()->workbench->meetingTitle==L"下一场日程" && !server.activity.load()->workbench->canJoin,
+               "工作台从真实本地日程发布下一场及无链接状态");
+        send(L"workbenchMeeting",L"workbench-next-meeting");
+        expect(!server.workbenchActionReply.load()->message.empty(),"无有效会议链接不能加入");
+        model.dispatch(L"calendarSourceRemove",Object::Parse(LR"({"id":"workbench-local"})"),response);
+        expect(server.activity.load()->workbench->meetingId.empty(),"移除日程立即清理摘要");
+        send(L"workbenchMeeting",L"不存在的UID");
+        expect(!server.workbenchActionReply.load()->message.empty(),"加入会议重新验证真实UID");
+        send(L"workbenchParse",L"明天8:00禁用草稿",6);
+        const auto disabledToken = server.workbenchReply.load()->token;
+        update(L"IslandKeepVisibleEnabled",false);
+        expect(!server.activity.load()->workbench && !server.workbenchReply.load() && !server.workbenchActionReply.load(),"禁用清理专属快照回执");
+        send(L"workbenchAdd",L"禁用不能保存",7);
+        send(L"workbenchFocus",todoId);
+        send(L"workbenchComplete",server.activity.load()->id);
+        expect(readState().GetNamedArray(L"todos").Size()==2 && readState().GetNamedArray(L"timers").Size()==2,"禁用后动作失效");
+        update(L"IslandKeepVisibleEnabled",true);
+        send(L"workbenchSave",disabledToken,8);
+        expect(!server.workbenchReply.load()->saved,"重新启用不复活旧草稿");
+        send(L"workbenchAdd",L"迟到提交",1);
+        expect(readState().GetNamedArray(L"todos").Size()==2,"迟到请求不能写入");
+        update(L"TodoIslandEnabled",false);
+        send(L"workbenchAdd",L"关闭待办不能保存",9);
+        expect(!server.workbenchReply.load()->saved && server.activity.load()->workbench->todos.empty() &&
+               readState().GetNamedArray(L"todos").Size()==2,"模块关闭不发布待办也不接受工作台写操作");
+        expect(!server.activity.load()->workbench->todosEnabled,"模块关闭状态发布到工作台");
+        update(L"TodoIslandEnabled",true);
+        model.flush();
+        expect(std::filesystem::exists(root/L"todos.json") && std::filesystem::exists(root/L"timers.json"),"模型动作落到原有存储");
+        expect(initialSelected!=selected || initialTier!=tier,"测试确实建立了原有卡片状态");
+    }
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.workbench.reload";
+        server.data = root;
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        Model model(server,host);
+        Object state; model.snapshot(state);
+        const auto todos = state.GetNamedArray(L"todos");
+        const auto timers = state.GetNamedArray(L"timers");
+        expect(todos.Size()==2 && todos.GetObjectAt(locate(todos,todoId)).GetNamedBoolean(L"completed"),"重启恢复待办完成状态");
+        expect(timers.Size()==2 && field(timers.GetObjectAt(locate(timers,timerId)),L"todoId")==todoId,"重启恢复专注关联");
+    }
+    DestroyWindow(host);
+}
+
+static void checkWorkbenchTelemetryRuntime() {
+    const auto previousReadAudio=environment(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO");
+    SetEnvironmentVariableW(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO",nullptr);
+    struct RestoreAudioEnvironment {
+        Text previous;
+        ~RestoreAudioEnvironment(){SetEnvironmentVariableW(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO",previous.empty()?nullptr:previous.c_str());}
+    } restoreAudio{previousReadAudio};
+    const auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(host!=nullptr,"创建工作台采样测试窗口");
+    {
+        Settings server;
+        server.name=L"LyricIsland.Settings.test.workbench.telemetry";
+        server.inputReady.value=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.live.store(std::make_shared<Playback>());
+        Model model(server,host);
+        Object settings,response;
+        settings.SetNamedValue(L"key",str(L"IslandKeepVisibleEnabled"));
+        settings.SetNamedValue(L"value",flag(true));
+        model.dispatch(L"update",settings,response);
+        auto send=[&](View command,View id={},double revision=0) { expect(server.send(Text(command),Text(id),revision),"工作台采样动作入队");model.input(); };
+        expect(!model.perfDiagnostics().GetNamedBoolean(L"workbenchSamplerRunning"),"未打开首页不创建采样线程");
+        send(L"workbenchVisible",{},1);
+        expect(model.perfDiagnostics().GetNamedBoolean(L"workbenchSamplerRunning"),"可见首页启动独立异步采样");
+        const auto requested=model.perfDiagnostics().GetNamedNumber(L"workbenchSamplesRequested");
+        send(L"workbenchVisible",{},1);
+        expect(model.perfDiagnostics().GetNamedNumber(L"workbenchSamplesRequested")==requested,"重复可见通知不增加采样");
+        for(unsigned attempt=0;attempt<50;++attempt){
+            const auto diagnostics=model.perfDiagnostics();
+            if(diagnostics.GetNamedNumber(L"workbenchSamplesCompleted")>0 && diagnostics.GetNamedNumber(L"telemetryCompletedSamples")>0)break;
+            Sleep(10);
+        }
+        model.tick();
+        expect(model.perfDiagnostics().GetNamedNumber(L"workbenchSamplesCompleted")>=1,"异步系统采样完成");
+        expect(server.activity.load()->workbench->memPercent>=0 && server.activity.load()->workbench->audioRows.empty(),"内存使用真实指标，测试模式不读取真人音频会话");
+        send(L"workbenchAudio",L"master",40);
+        expect(!server.workbenchActionReply.load()->message.empty(),"测试模式音频写操作拒绝");
+        send(L"workbenchVisible",{},0);
+        expect(!model.perfDiagnostics().GetNamedBoolean(L"workbenchSamplerRunning") &&
+               server.activity.load()->workbench->cpuHistory.empty() &&
+               server.activity.load()->workbench->memHistory.empty() &&
+               server.activity.load()->workbench->memPercent==-1,
+               "切走首页停采样并释放快照");
+        SetEnvironmentVariableW(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO",L"1");
+        send(L"workbenchVisible",{},1);
+        for(unsigned attempt=0;attempt<50&&model.perfDiagnostics().GetNamedNumber(L"workbenchSamplesCompleted")==0;++attempt)Sleep(10);
+        model.tick();
+        const auto audioRows=server.activity.load()->workbench->audioRows;
+        if(!audioRows.empty()){
+            expect(audioRows.front().id==L"master" && audioRows.front().actionId.starts_with(L"master:") && audioRows.front().actionId.size()==23,
+                   "只读音频验收主设备使用匿名绑定标识");
+            for(size_t row=1;row<audioRows.size();++row)expect(audioRows[row].name==L"音频会话" && audioRows[row].id.size()==24,
+                   "测试只读会话不曝光应用标题或路径");
+            send(L"workbenchAudio",audioRows.front().actionId,40);
+            expect(!server.workbenchActionReply.load()->message.empty(),"只读音频验收仍拒绝实际写入");
+        }
+        send(L"workbenchVisible",{},0);
+        SetEnvironmentVariableW(L"DOTISLE_TEST_WORKBENCH_READ_AUDIO",nullptr);
+        send(L"workbenchFocus",{},30);
+        send(L"workbenchRest",{},7);
+        Object state;model.snapshot(state);
+        const auto timers=state.GetNamedArray(L"timers");
+        expect(timers.Size()==2 && timers.GetObjectAt(0).GetNamedNumber(L"focus")==1800 &&
+               timers.GetObjectAt(1).GetNamedNumber(L"duration")==420 && field(timers.GetObjectAt(1),L"name")==L"休息",
+               "专注与休息按用户分钟数创建");
+        send(L"workbenchRest",{},7);
+        send(L"workbenchFocus",{},121);
+        model.snapshot(state);expect(state.GetNamedArray(L"timers").Size()==2,"计时重复去重及分钟范围校验");
+        send(L"workbenchVisible",{},1);
+        settings.SetNamedValue(L"value",flag(false));model.dispatch(L"update",settings,response);
+        expect(!model.perfDiagnostics().GetNamedBoolean(L"workbenchSamplerRunning"),"禁用常驻停止专属采样");
+    }
+    DestroyWindow(host);
+    workbench_audio::Request before,after;
+    before.endpointId=L"旧设备";before.edits.push_back({L"master",30});after.nowMs=2;
+    auto merged=workbench_audio::coalesce(before,after);
+    expect(merged.edits.size()==1 && merged.endpointId==before.endpointId,"普通采样不丢弃待执行音量操作");
+    after.endpointId=L"新设备";after.edits.push_back({L"master",60});merged=workbench_audio::coalesce(before,after);
+    expect(merged.edits.size()==1 && merged.edits.front().level==60,"设备切换不继承旧设备音量操作");
+    expect(workbench_audio::friendlyAppName(L"cloudmusic")==L"网易云音乐" &&
+           workbench_audio::friendlyAppName(L"msedge")==L"Edge" &&
+           workbench_audio::friendlyAppName(L"spotify")==L"Spotify",
+           "音频应用会话友好名称映射");
+}
+
 static void checkIpcSnapshotCacheAndAsyncTelemetry() {
     auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     expect(host != nullptr, "ipc snapshot cache test host");
@@ -1257,6 +1606,9 @@ int main() {
         checkSettingsGuardAndMigration();
         checkSessionAndExplorerLifecycle();
         checkBackupResetAndClipboardSync();
+        checkReturnAfterNotice();
+        checkWorkbenchModel();
+        checkWorkbenchTelemetryRuntime();
         checkIpcSnapshotCacheAndAsyncTelemetry();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
       catch (const winrt::hresult_error& error) { std::fprintf(stderr,"winrt 0x%08lX: %s\n",static_cast<unsigned long>(error.code().value),winrt::to_string(error.message()).c_str()); return 1; }

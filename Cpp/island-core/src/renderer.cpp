@@ -3,6 +3,7 @@
 #include "async_asset_cache.h"
 #include "renderer_resource_cache.h"
 #include "wic_decode_guard.h"
+#include "workbench_painter.h"
 #include "quota_logos.h"
 #include "handles.h"
 #include "sidedock.h"
@@ -440,7 +441,7 @@ struct Renderer::Resources {
             dipW = dipH = 0.f;
         }
     };
-    SkiaLayerSlot skiaMusicSlot, skiaMusicPrevSlot, skiaActivitySlot, skiaStripSlot;
+    SkiaLayerSlot skiaMusicSlot, skiaMusicPrevSlot, skiaActivitySlot, skiaStripSlot, skiaWorkbenchSlot;
     skia_island::LyricPass dualLyrics;
 
     bool drawSkiaLayer(SkiaLayerSlot& slot, uint64_t sig, float dipW, float dipH, float opacity,
@@ -523,8 +524,8 @@ struct Renderer::Resources {
     ComPtr<IDWriteFontCollection1> collection;
     ProgressPainter progress;
     TransportPainter transport;
-    std::array<ComPtr<IDWriteTextLayout>, 96> labels;
-    std::array<std::wstring,96> cached;
+    std::array<ComPtr<IDWriteTextLayout>, 192> labels;
+    std::array<std::wstring,192> cached;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     std::chrono::steady_clock::time_point lyricLineShownAt{};
@@ -2113,6 +2114,13 @@ struct Renderer::Resources {
         label(index, text, resolved.family.c_str(), size, weight, width, resolved.useSystemCollection);
     }
 
+    void finishLyricTransition() {
+        lyricSwapping = false;
+        prevCompactLine.Reset();
+        prevCompactSub.Reset();
+        prevExpandedLine.Reset();
+    }
+
     void syncFontFamily(const std::wstring& nextFamily) {
         if (activeFontFamily == nextFamily) return;
         activeFontFamily = nextFamily;
@@ -2123,10 +2131,7 @@ struct Renderer::Resources {
         miniFont = 0.f;
         uiFmtCache.clear();
         stripLayoutCache.clear();
-        prevCompactLine.Reset();
-        prevCompactSub.Reset();
-        prevExpandedLine.Reset();
-        lyricSwapping = false;
+        finishLyricTransition();
         sideVertLayout.Reset();
         sideVertText.clear();
         sideTransLayout.Reset();
@@ -2153,6 +2158,9 @@ struct Renderer::Resources {
 
     void updateText(const Frame& frame) {
         const auto& live = *frame.live;
+        // 整岛入场时直接呈现当前内容，旧的空闲提示或歌词不再叠加滚动。
+        const bool entering = frame.musicVisibility < 1.f;
+        if (entering && lyricSwapping) finishLyricTransition();
         std::wstring_view line = live.line.empty() ? live.title : live.line;
         if (line.empty()) line = live.failed ? L"音乐模块不可用" : live.ready ? L"暂无播放" : L"正在连接音乐模块";
         auto& card = *frame.activity;
@@ -2164,7 +2172,7 @@ struct Renderer::Resources {
                 lyricLineShownAt = std::chrono::steady_clock::now();
             }
             // 仅在真正切换歌词行时记录上一句用于平滑垂直滚动过渡（字号微调不触发）
-            if (!primary.empty() && primary!=line && card.animation && !card.persistent.reducedMotion) {
+            if (!entering && !primary.empty() && primary!=line && card.animation && !card.persistent.reducedMotion) {
                 prevCompactLine = labels[4];
                 prevCompactSub = labels[6];
                 prevExpandedLine = labels[0];
@@ -3357,6 +3365,190 @@ struct Renderer::Resources {
             card.card == Card::clock ? 0xffffffu : tint, alpha, card.card == Card::clock);
     }
 
+    struct WorkbenchPainter {
+        Resources& owner;
+        unsigned slot = 96;
+        bool light = false;
+        unsigned color(unsigned rgb) const noexcept {
+            if (light && rgb != 0xa9e6cdu) {
+                const unsigned r = (rgb >> 16) & 255u, g = (rgb >> 8) & 255u, b = rgb & 255u;
+                const unsigned high = std::max({r,g,b}), low = std::min({r,g,b});
+                if (high - low <= 22u && high >= 120u) {
+                    const unsigned v = std::clamp(255u - high + 18u,18u,130u);
+                    return (v << 16) | (v << 8) | v;
+                }
+            }
+            return rgb;
+        }
+        void round(Box b, float radius, unsigned rgb, float alpha) {
+            owner.ink->SetColor(ColorF(color(rgb))); owner.ink->SetOpacity(alpha);
+            owner.dc->FillRoundedRectangle(RoundedRect(RectF(b.left,b.top,b.left+b.width,b.top+b.height),radius,radius),owner.ink.Get());
+        }
+        void strokeRound(Box b, float radius, unsigned rgb, float alpha, float stroke = 1.f) {
+            const float half = stroke * .5f;
+            owner.ink->SetColor(ColorF(color(rgb))); owner.ink->SetOpacity(alpha);
+            owner.dc->DrawRoundedRectangle(
+                RoundedRect(RectF(b.left+half,b.top+half,b.left+b.width-half,b.top+b.height-half),
+                            std::max(0.f,radius-half),std::max(0.f,radius-half)),
+                owner.ink.Get(),stroke);
+        }
+        void line(float x1, float y1, float x2, float y2, unsigned rgb, float alpha, float stroke) {
+            owner.ink->SetColor(ColorF(color(rgb))); owner.ink->SetOpacity(alpha);
+            owner.dc->DrawLine(Point2F(x1,y1),Point2F(x2,y2),owner.ink.Get(),stroke);
+        }
+        void circle(float x, float y, float radius, unsigned rgb, float alpha, float stroke) {
+            owner.ink->SetColor(ColorF(color(rgb))); owner.ink->SetOpacity(alpha);
+            owner.dc->DrawEllipse(Ellipse(Point2F(x,y),radius,radius),owner.ink.Get(),stroke);
+        }
+        bool brandLogo(Box, std::wstring_view) const noexcept { return false; }
+        void artwork(Box b,float radius,const std::shared_ptr<const Artwork>& art){
+            if(art&&owner.cover&&owner.lastArt==art){
+                owner.coverBrush->SetTransform(Matrix3x2F::Scale(b.width/owner.cover->GetSize().width,b.height/owner.cover->GetSize().height)*
+                    Matrix3x2F::Translation(b.left,b.top));
+                owner.coverBrush->SetOpacity(1.f);
+                owner.dc->FillRoundedRectangle(RoundedRect(RectF(b.left,b.top,b.left+b.width,b.top+b.height),radius,radius),owner.coverBrush.Get());
+            }else{round(b,radius,0x25262bu,1.f);workbench_ui::glyph(*this,workbench_ui::Glyph::note,b,0xb5bbc5u);}
+        }
+        void triangle(float x1,float y1,float x2,float y2,float x3,float y3,unsigned rgb,float alpha){
+            ComPtr<ID2D1PathGeometry> geometry;ComPtr<ID2D1GeometrySink> sink;
+            check(owner.factory->CreatePathGeometry(&geometry));check(geometry->Open(&sink));
+            sink->BeginFigure(Point2F(x1,y1),D2D1_FIGURE_BEGIN_FILLED);sink->AddLine(Point2F(x2,y2));sink->AddLine(Point2F(x3,y3));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);check(sink->Close());owner.ink->SetColor(ColorF(color(rgb)));owner.ink->SetOpacity(alpha);
+            owner.dc->FillGeometry(geometry.Get(),owner.ink.Get());
+        }
+        void arc(float x,float y,float radius,float start,float end,unsigned rgb,float alpha,float stroke){
+            constexpr unsigned segments=12u;
+            for(unsigned i=0;i<segments;++i){const float a=start+(end-start)*static_cast<float>(i)/static_cast<float>(segments);
+                const float b=start+(end-start)*static_cast<float>(i+1u)/static_cast<float>(segments);
+                line(x+radius*std::cos(a),y+radius*std::sin(a),x+radius*std::cos(b),y+radius*std::sin(b),rgb,alpha,stroke);}
+        }
+        void text(Box b, std::wstring_view value, float size, int weight, unsigned rgb, float alpha, bool centered, bool trailing = false) {
+            if (slot >= owner.labels.size()) return;
+            owner.dc->PushAxisAlignedClip(RectF(b.left,b.top,b.left+b.width,b.top+b.height),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            const auto alignment = centered ? DWRITE_TEXT_ALIGNMENT_CENTER
+                                 : trailing ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                            : DWRITE_TEXT_ALIGNMENT_LEADING;
+            owner.drawCachedText(slot++,value,size,static_cast<DWRITE_FONT_WEIGHT>(weight),b.left,b.top,b.width,b.height,
+                alignment,color(rgb),alpha);
+            owner.dc->PopAxisAlignedClip();
+        }
+        void editText(Box b, std::wstring_view value, unsigned first, unsigned last, bool caret, unsigned rgb, unsigned accent) {
+            constexpr unsigned editorSlot = 191;
+            const unsigned start = static_cast<unsigned>(std::min<size_t>(first,value.size()));
+            const unsigned end = static_cast<unsigned>(std::min<size_t>(last,value.size()));
+            const std::wstring key(value);
+            if (!owner.labels[editorSlot] || owner.cached[editorSlot] != key) {
+                owner.cached[editorSlot] = key;
+                owner.labelResolved(editorSlot,value,12.f,DWRITE_FONT_WEIGHT_MEDIUM,16384.f);
+                check(owner.labels[editorSlot]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING));
+                check(owner.labels[editorSlot]->SetMaxHeight(b.height));
+                check(owner.labels[editorSlot]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
+            }
+            const auto measure = [&](unsigned offset) {
+                float x = 0.f,y = 0.f; DWRITE_HIT_TEST_METRICS metrics{};
+                check(owner.labels[editorSlot]->HitTestTextPosition(offset,FALSE,&x,&y,&metrics)); return x;
+            };
+            const float x1 = measure(start), x2 = measure(end);
+            DWRITE_TEXT_METRICS metrics{}; check(owner.labels[editorSlot]->GetMetrics(&metrics));
+            const float scroll = std::clamp(x2-b.width+WorkbenchLayout::editorScrollInset,0.f,
+                std::max(0.f,metrics.widthIncludingTrailingWhitespace-b.width+WorkbenchLayout::editorScrollInset));
+            owner.dc->PushAxisAlignedClip(RectF(b.left,b.top,b.left+b.width,b.top+b.height),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if (start != end) round({b.left+std::min(x1,x2)-scroll,b.top+(b.height-WorkbenchLayout::editorCaretHeight)*.5f,
+                std::abs(x2-x1),WorkbenchLayout::editorCaretHeight},2.f,accent,.3f);
+            owner.ink->SetColor(ColorF(color(rgb))); owner.ink->SetOpacity(1.f);
+            owner.dc->DrawTextLayout(Point2F(b.left-scroll,b.top),owner.labels[editorSlot].Get(),owner.ink.Get(),D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+            if (caret && start == end) round({b.left+x2-scroll,b.top+(b.height-WorkbenchLayout::editorCaretHeight)*.5f,
+                WorkbenchLayout::editorCaretWidth,WorkbenchLayout::editorCaretHeight},.5f,accent,1.f);
+            owner.dc->PopAxisAlignedClip();
+        }
+    };
+
+    void paintWorkbench(const Frame& frame, const Matrix3x2F& origin, float opacity = 1.f) {
+        if (!workbench_ui::active(frame) || opacity <= .01f) return;
+        const auto fit = WorkbenchLayout::fit(frame.width,frame.height,frame.workbenchView.page);
+        dc->SetTransform(Matrix3x2F::Scale(fit.scale,fit.scale) * Matrix3x2F::Translation(fit.left,fit.top) * origin);
+#ifdef DOTISLE_HAS_SKIA
+        const auto signature = skia_island::hashWorkbench(frame,scale);
+        if (drawSkiaLayer(skiaWorkbenchSlot,signature,WorkbenchLayout::widthFor(frame.workbenchView.page),WorkbenchLayout::heightFor(frame.workbenchView.page),opacity,
+            [&](skia_island::RenderedLayer& out) { return skia_island::renderWorkbench(frame,scale,out); })) {
+            dc->SetTransform(origin); return;
+        }
+#endif
+        if (opacity < 1.f) dc->PushLayer(LayerParameters1(InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            Matrix3x2F::Identity(),opacity),nullptr);
+        WorkbenchPainter painter{*this};
+        workbench_ui::paint(frame,painter);
+        ink->SetOpacity(1.f); ink->SetColor(ColorF(ColorF::White));
+        if (opacity < 1.f) dc->PopLayer();
+        dc->SetTransform(origin);
+    }
+
+    Box workbenchBody(Box shell,WorkbenchPage page) const noexcept {
+        const auto fit = WorkbenchLayout::fit(shell.width,shell.height,page);
+        return {shell.left+fit.left,shell.top+fit.top,WorkbenchLayout::widthFor(page)*fit.scale,WorkbenchLayout::bodyHeightFor(page)*fit.scale};
+    }
+
+    void clearWorkbenchDockArea(Box shell,WorkbenchPage page) {
+        const auto fit=WorkbenchLayout::fit(shell.width,shell.height,page);
+        const auto saved=dc->GetPrimitiveBlend();
+        Matrix3x2F transform{};dc->GetTransform(&transform);dc->SetTransform(Matrix3x2F::Identity());
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);ink->SetColor(ColorF(0,0.f));ink->SetOpacity(1.f);
+        const float y=shell.top+fit.top+WorkbenchLayout::bodyHeightFor(page)*fit.scale;
+        dc->FillRectangle(RectF(shell.left,y,shell.left+shell.width,shell.top+shell.height),ink.Get());
+        dc->SetPrimitiveBlend(saved);dc->SetTransform(transform);ink->SetColor(ColorF(ColorF::White));
+    }
+
+    void updateWorkbenchWucBackdrop(Box shell, WorkbenchPage page) {
+        const auto fit = WorkbenchLayout::fit(shell.width, shell.height, page);
+        const auto b = workbenchBody(shell, page);
+        const float r = std::clamp(WorkbenchLayout::bodyRadius * fit.scale, 0.f, std::min(b.width, b.height) * .5f);
+        // WUC 原生背板使用标准圆角裁切，略放大至 1.15x 使背板模糊严格收在 G2 超椭圆曲线以内
+        const float wucR = std::min(r * 1.15f, std::min(b.width, b.height) * .5f);
+        updateWucBackdrop(true, b.left, b.top, std::max(1.f, b.width), b.height, wucR);
+    }
+
+    void paintWorkbenchShell(Box shell, const Frame& frame) {
+        const auto page = frame.workbenchView.page;
+        const auto fit = WorkbenchLayout::fit(shell.width, shell.height, page);
+        const auto b = workbenchBody(shell, page);
+        const D2D1_RECT_F rect = RectF(b.left, b.top, b.left + b.width, b.top + b.height);
+        const float r = std::clamp(WorkbenchLayout::bodyRadius * fit.scale, 0.f, std::min(b.width, b.height) * .5f);
+        if (frame.activity) {
+            // 与非常驻灵动岛展开卡片同款的 G2 连续曲率超椭圆外壳与材质体系
+            paintShell(rect, r, *frame.activity, false, true, 0.f, false, nullptr,
+                frame.hasCursor, frame.cursorX, frame.cursorY, nullptr, true);
+            return;
+        }
+        if (auto squircle = createSquircleGeometry(rect, r)) {
+            ink->SetColor(ColorF(0x0b0c10u));
+            ink->SetOpacity(.96f);
+            dc->FillGeometry(squircle.Get(), ink.Get());
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(.18f);
+            dc->DrawGeometry(squircle.Get(), ink.Get(), 1.f);
+        }
+    }
+
+    bool hasWorkbenchEntry(const Frame& frame) const noexcept {
+        return frame.workbenchEntry.width > 0.f && frame.workbenchEntry.height > 0.f && frame.activity &&
+            frame.activity->enabled && frame.activity->workbench &&
+            !frame.layoutPreview && !frame.bottom && !frame.hiddenStrip && !frame.sideHiddenStrip && !frame.sidePreview;
+    }
+
+    void paintWorkbenchEntry(const Frame& frame) {
+        if (!hasWorkbenchEntry(frame)) return;
+        const auto b = frame.workbenchEntry;
+        // 侧边单壳体已形变为面板时，不把旧胶囊入口盖在正文上。
+        if (frame.sideDock && frame.sideExpandMix > .35f &&
+            (frame.sideMorphBox.width > frame.sideCapsule.width + 2.f || frame.sideExpanded)) return;
+        dc->SetTransform(Matrix3x2F::Identity());
+        const auto rgb = frame.highContrast ? frame.hcHighlight : frame.taskbar && frame.taskbarLight ? 0x245a47u : 0xa9e6cdu;
+        WorkbenchPainter painter{*this};
+        painter.round(b,std::min(8.f,b.width*.3f),rgb,.10f);
+        workbench_ui::glyph(painter,workbench_ui::Glyph::home,b,rgb);
+        ink->SetColor(ColorF(ColorF::White)); ink->SetOpacity(1.f);
+    }
+
     void paintActivity(const Frame& frame, float visibility = 1.f) {
         const auto& card = *frame.activity;
         if (frame.bottom || card.card == Card::notice) {
@@ -3366,8 +3558,8 @@ struct Renderer::Resources {
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
         // Layout the full card once in its own coordinate space. Never squeeze rows into a moving shell.
-        const float availableW = frame.sideDock ? frame.sideMorphBox.width : frame.width;
-        const float availableH = frame.sideDock ? frame.sideMorphBox.height : frame.height;
+        const float availableW = frame.width;
+        const float availableH = frame.height;
         const float fit = ActivityLayout::fitScale(availableW, availableH);
         const float expanded = revealBetween(fit, 0.58f, 0.86f);
         const float compact = 1.f - revealBetween(fit, 0.54f, 0.74f);
@@ -3375,8 +3567,7 @@ struct Renderer::Resources {
         if (!frame.sideDock && !frame.taskbar && compact > 0.f) {
             const float summaryH = std::lerp(availableH, 36.f, revealBetween(fit, 0.34f, 0.58f));
             if (card.card == Card::clock && !frame.stripTiles.empty()) {
-                const auto& last = frame.stripTiles.back();
-                const float stripW = last.x + last.width + frame.stripTiles.front().x;
+                const float stripW = WorkbenchLayout::stripWidth(frame.stripTiles,hasWorkbenchEntry(frame));
                 const float stripH = card.persistent.stripStyle == persistent::StripStyle::Inline ? 34.f : 42.f;
                 const float zoom = std::min(1.f, availableW / std::max(1.f, stripW));
                 dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) * Matrix3x2F::Translation(
@@ -3392,9 +3583,9 @@ struct Renderer::Resources {
         const float cardW = ActivityLayout::widthFor(cardKind);
         const float cardH = ActivityLayout::heightFor(cardKind);
         const float header = frame.sideDock ? 0.f : 18.f * (1.f - revealBetween(fit, 0.73f, 0.9f));
-        const float zoom = ActivityLayout::fitScale(availableW, availableH - header, cardKind);
-        dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) * Matrix3x2F::Translation(
-            (availableW - cardW * zoom) / 2, (availableH + header - cardH * zoom) / 2) * origin);
+        const auto fitted = CardFit::centered(availableW, availableH - header, cardW, cardH);
+        dc->SetTransform(Matrix3x2F::Scale(fitted.scale, fitted.scale) *
+            Matrix3x2F::Translation(fitted.left, header + fitted.top) * origin);
         const float headerAlpha = frame.sideDock ? expanded : revealBetween(fit, 0.74f, 0.92f);
         paintExpandedActivity(frame, visibility * expanded, visibility * headerAlpha);
         dc->SetTransform(origin);
@@ -3864,16 +4055,19 @@ struct Renderer::Resources {
         check(staging->Unmap());
     }
 
-    bool paint(const Frame& frame, unsigned& captured) {
-        if (lastOpacity!=frame.activity->opacity) {
-            if (useWucHostBackdrop && wucRoot) {
-                wucRoot.Opacity(frame.activity->opacity);
-            } else if (visualEffect && composition) {
-                check(visualEffect->SetOpacity(frame.activity->opacity));
-                check(composition->Commit());
-            }
-            lastOpacity = frame.activity->opacity;
+    void setSurfaceOpacity(float opacity) {
+        if (lastOpacity == opacity) return;
+        if (useWucHostBackdrop && wucRoot) {
+            wucRoot.Opacity(opacity);
+        } else if (visualEffect && composition) {
+            check(visualEffect->SetOpacity(opacity));
+            check(composition->Commit());
         }
+        lastOpacity = opacity;
+    }
+
+    bool paint(const Frame& frame, unsigned& captured) {
+        setSurfaceOpacity(frame.activity->opacity * frame.musicVisibility);
         render(frame);
         if (!captureDir.empty()) capture(frame,captured);
         // Keep music and karaoke on the existing vsync cadence, including the music satellite.
@@ -3943,7 +4137,7 @@ struct Renderer::Resources {
     void paintShell(const D2D1_RECT_F& rect, float radius, const Activity& card, bool isPopup, bool isExpanded,
                     float musicPulse = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
                     bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
-                    ID2D1Geometry* customGeo = nullptr) {
+                    ID2D1Geometry* customGeo = nullptr, bool forceSquircle = false) {
         const auto& activeMat = isPopup ? card.popupMaterial :
             isExpanded ? card.islandMaterial :
             (rect.bottom - rect.top) < 30.f ? card.miniMaterial : card.classicMaterial;
@@ -3965,8 +4159,8 @@ struct Renderer::Resources {
         const bool useMonet = allowContentMonet && (isExpanded ? card.expandedMonet : card.coverBackground);
         const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) || (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
         // 凝光视效与云母材质统一采用与 WUC / HLSL 100% 像素重合的标准圆角（p = 2.0），彻底消除双圆角错位；
-        // 其余不透明材质保留连续超椭圆曲率
-        const bool useSquircle = isExpanded && !customGeo && !isLightField;
+        // 其余不透明材质与显式指定 forceSquircle 的常驻工作台统一采用 G2 连续超椭圆曲率
+        const bool useSquircle = !customGeo && (forceSquircle || (isExpanded && !isLightField));
         auto shell = RoundedRect(rect, radius, radius);
         ComPtr<ID2D1PathGeometry> squircle = useSquircle ? createSquircleGeometry(rect, radius) : nullptr;
         auto fillShellShape = [&](ID2D1Brush* brush) {
@@ -4152,7 +4346,7 @@ struct Renderer::Resources {
         const bool liveFrost = useWucHostBackdrop && (isMainShell || (isSatelliteBox && wucSatelliteActive));
         bool shaderPaintedBorder = false;
         auto drawIslandMaterialShader = [&](const IslandLiquidGlassParams& shaderParams) -> bool {
-            if (isSatelliteBox || customGeo || !liquidGlass || !liquidBgBlur) return false;
+            if (isSatelliteBox || customGeo || forceSquircle || !liquidGlass || !liquidBgBlur) return false;
             if (FAILED(liquidGlass->SetValue(0, reinterpret_cast<const BYTE*>(&shaderParams), sizeof(shaderParams)))) {
                 return false;
             }
@@ -4838,30 +5032,10 @@ struct Renderer::Resources {
         return sidePillGeo.Get();
     }
 
-    // 展开卡右上角多 SMTC 会话切换胶囊（单会话可点击唤起播放器，多会话显示 1/N 循环切换）
-    void paintSessionPill(const Frame& frame, float cardW) {
-        if (!frame.live || frame.live->key.empty() || frame.live->sessionCount <= 1) return;
-        const Box sb = MusicLayout::sessionBox(cardW);
-        const bool hot = (frame.hover == Control::sessionSwitch);
-        ink->SetColor(ColorF(0xffffffu));
-        ink->SetOpacity(hot ? 0.22f : 0.12f);
-        dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get());
-        ink->SetOpacity(hot ? 0.36f : 0.20f);
-        dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get(), 0.75f);
-        std::wstring cap = L"会话 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
-        if (!labels[41] || cached[41] != cap) {
-            cached[41] = cap;
-            label(41, cap, L"Noto Sans SC", 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sb.width - 8.f);
-            labels[41]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        }
-        ink->SetColor(ColorF(0xffffffu));
-        text(41, sb.left + 4.f, sb.top + 2.5f, 0.92f);
-    }
-
     // 侧边吸附方案一绘制（100% 复用顶部玄墨水晶/莫奈/随指光效 + 弹簧单壳体 Morph + 精确居中竖排逐字歌词）
     void paintSideDock(const Frame& frame) {
         const auto& card = *frame.activity;
-        const Box c = frame.sideCapsule;
+        Box c = frame.sideCapsule;
         const Box cardBox = frame.sideCard;
         const bool rightEdge = frame.sideRight;
 
@@ -4883,9 +5057,9 @@ struct Renderer::Resources {
         const float hideMix = std::clamp(frame.sideHideMix, 0.f, 1.f);
         const bool hasMorphBox = frame.sideMorphBox.width > 1.f && frame.sideMorphBox.height > 1.f;
         const float morphL = hasMorphBox ? frame.sideMorphBox.left : std::lerp(c.left, cardBox.left, mix);
-        const float morphT = hasMorphBox ? frame.sideMorphBox.top : std::lerp(c.top, cardBox.top, mix);
+        float morphT = hasMorphBox ? frame.sideMorphBox.top : std::lerp(c.top, cardBox.top, mix);
         const float morphW = hasMorphBox ? frame.sideMorphBox.width : std::lerp(c.width, cardBox.width, mix);
-        const float morphH = hasMorphBox ? frame.sideMorphBox.height : std::lerp(c.height, cardBox.height, mix);
+        float morphH = hasMorphBox ? frame.sideMorphBox.height : std::lerp(c.height, cardBox.height, mix);
         const float morphRad = hasMorphBox
             ? std::clamp(frame.sideMorphRadius, 2.f, std::min(morphW, morphH) * 0.5f)
             : std::lerp(sidedock::kInnerCornerRadius, std::min(morphH * 0.5f, card.radius), mix);
@@ -4920,7 +5094,10 @@ struct Renderer::Resources {
         const float shellRadius = mix < 0.08f && hideMix < 0.08f
             ? std::min(morphW, morphH) * 0.5f
             : morphRad;
-        paintShell(morphRect, shellRadius, card, false, mix > 0.5f,
+        if (workbench_ui::active(frame)) {
+            paintWorkbenchShell({morphL, morphT, morphW, morphH}, frame);
+            clearWorkbenchDockArea({morphL, morphT, morphW, morphH}, frame.workbenchView.page);
+        } else paintShell(morphRect, shellRadius, card, false, mix > 0.5f,
             frame.audioPulse(), frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
         if (hideMix > 0.02f) {
             ink->SetColor(ColorF(0x3b82f6u));
@@ -4931,12 +5108,20 @@ struct Renderer::Resources {
         const float fade = card.card == Card::music ? std::clamp(1.f - mix / 0.35f, 0.f, 1.f)
             : 1.f - revealBetween(mix, 0.36f, 0.76f);
         const float pillAlpha = fade * std::clamp(1.f - hideMix / 0.45f, 0.f, 1.f);
+        const float shellTop = morphT, shellHeight = morphH;
         if (pillAlpha > 0.01f) {
+            const bool idleContent = card.card == Card::clock || (card.card == Card::music &&
+                (!frame.stripTiles.empty() || (card.keepVisible && card.persistent.mode != persistent::Mode::ActiveOnly &&
+                 card.idleState.phase == idle::Phase::Idle)));
+            const float reserve = hasWorkbenchEntry(frame) && (!idleContent || frame.stripTiles.empty()) ? WorkbenchLayout::entryExtent : 0.f;
+            c.top += reserve; c.height = std::max(0.f,c.height - reserve);
+            morphT += reserve; morphH = std::max(0.f,morphH - reserve);
             const float w = c.width;
             const float h = c.height;
             const unsigned accent = adjustAccentForContrast(resolveAccent(card), false);
-            const bool isIdle = (card.card == Card::clock) ||
-                (card.card == Card::music && (!frame.stripTiles.empty() || card.idleState.phase == idle::Phase::Idle));
+            const bool isIdle = card.card == Card::clock || (card.card == Card::music &&
+                (!frame.stripTiles.empty() || (card.keepVisible && card.persistent.mode != persistent::Mode::ActiveOnly &&
+                 card.idleState.phase == idle::Phase::Idle)));
 
             if (card.card != Card::music && card.card != Card::clock) {
                 const float cx = morphL + morphW / 2;
@@ -5317,36 +5502,40 @@ struct Renderer::Resources {
         }
 
         // 4. 横向向内 Morph 展开标准 Tier M/L 卡片内容层（与顶栏展开卡片 100% 同源同款，含 560x192 双栏音乐卡）
+        morphT = shellTop; morphH = shellHeight;
         const float cardAlpha = std::clamp((mix - 0.35f) / 0.65f, 0.f, 1.f);
         if (cardAlpha > 0.01f) {
             Frame cardFrame = frame;
-            cardFrame.width = cardBox.width > 0.f ? cardBox.width : morphW;
-            cardFrame.height = cardBox.height > 0.f ? cardBox.height : morphH;
-            cardFrame.radius = std::min(cardFrame.height * 0.5f, card.radius);
-            bool panel = card.card == Card::music && card.panel;
-            const bool isDualMusic = (card.card == Card::music && !panel && cardFrame.width >= 480.f);
-            float side = isDualMusic ? MusicLayout::coverBox.width : 50.f;
-            float coverX = isDualMusic ? MusicLayout::coverBox.left : 18.f;
-            float coverY = isDualMusic ? MusicLayout::coverBox.top : 16.f;
-            float center = coverY + side / 2.f;
-            if (card.card == Card::music) {
-                transport.prepare(dc.Get(), demoCover, card.transport);
-                progress.prepare(dc.Get(), card.style, 0xffffff);
-            }
-            if (panel) {
-                preparePanel(cardFrame);
-                const auto& box = card.panel->boxes[0];
-                if (box.width) { coverX = box.left; coverY = box.top; side = box.width; center = coverY + side / 2.f; }
-            }
-            auto origin = Matrix3x2F::Translation(morphL, morphT);
+            cardFrame.width = morphW;
+            cardFrame.height = morphH;
+            cardFrame.radius = morphRad;
+            const auto origin = Matrix3x2F::Translation(morphL, morphT);
             dc->SetTransform(origin);
             dc->PushAxisAlignedClip(RectF(0, 0, morphW, morphH), D2D1_ANTIALIAS_MODE_ALIASED);
-            if (panel) paintPanel(cardFrame, origin, cardAlpha, side, coverX, coverY, center);
-            else if (card.card == Card::music) {
-                paintMusic(cardFrame, origin, cardAlpha, cardAlpha, side, coverX, coverY, center);
-                if (!isDualMusic) paintSessionPill(cardFrame, morphW);
+            if (workbench_ui::active(frame)) {
+                paintWorkbench(cardFrame,origin,cardAlpha);
+            } else if (card.card == Card::music) {
+                transport.prepare(dc.Get(), demoCover, card.transport);
+                progress.prepare(dc.Get(), card.style, 0xffffff);
+                if (card.panel) {
+                    cardFrame.width = ActivityLayout::width;
+                    cardFrame.height = ActivityLayout::height;
+                    preparePanel(cardFrame);
+                    const auto fit = CardFit::centered(morphW, morphH, cardFrame.width, cardFrame.height);
+                    const auto fitted = Matrix3x2F::Scale(fit.scale, fit.scale) *
+                        Matrix3x2F::Translation(fit.left, fit.top) * origin;
+                    dc->SetTransform(fitted);
+                    const auto& box = card.panel->boxes[0];
+                    if (cardAlpha < 1.f) dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr,
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), cardAlpha), nullptr);
+                    paintPanel(cardFrame, fitted, 1.f, box.width, box.left, box.top, box.top + box.width * 0.5f);
+                    if (cardAlpha < 1.f) dc->PopLayer();
+                } else {
+                    paintExpandedMusic(cardFrame, origin, cardAlpha);
+                }
+            } else {
+                paintActivity(cardFrame, cardAlpha);
             }
-            else paintActivity(cardFrame, cardAlpha);
             dc->PopAxisAlignedClip();
             dc->SetTransform(Matrix3x2F::Identity());
             // 贴边精致微光引导握把条（指示可抽拉/轻点展开，悬停时柔亮）
@@ -5363,7 +5552,7 @@ struct Renderer::Resources {
 
     void paintTaskbarStrip(const Frame& frame) {
         const auto& card = *frame.activity;
-        const Box c = frame.taskbarCapsule;
+        Box c = frame.taskbarCapsule;
         const bool light = frame.taskbarLight;
         const bool hovered = frame.taskbarHovered;
         const bool pressed = frame.pressed != Control::none;
@@ -5403,6 +5592,10 @@ struct Renderer::Resources {
             }
         }
 
+        if (hasWorkbenchEntry(frame)) {
+            c.left += WorkbenchLayout::entryExtent;
+            c.width = std::max(0.f,c.width - WorkbenchLayout::entryExtent);
+        }
         const unsigned textMain = light ? 0x0f172au : 0xffffffu;
         const unsigned textMuted = light ? 0x475569u : 0xb8c2d0u;
         const unsigned badgeBg = light ? 0x0f172au : 0xffffffu;
@@ -5417,8 +5610,9 @@ struct Renderer::Resources {
             }
         };
 
-        const bool isIdleChain = (card.idleState.phase == idle::Phase::Idle &&
-            card.idleState.activeSource != idle::Source::None);
+        const bool isIdleChain = (card.card == Card::music || card.card == Card::clock) &&
+            card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource != idle::Source::None &&
+            (!frame.live || (card.keepVisible && card.persistent.mode != persistent::Mode::ActiveOnly));
         const bool hasTrack = card.card == Card::music && !isIdleChain && (!frame.live || !frame.live->key.empty());
         const float badgeSize = std::clamp(c.height - 10.f, 22.f, 28.f);
         const float badgeX = c.left + 6.f;
@@ -5760,7 +5954,8 @@ struct Renderer::Resources {
                 (mix > 0.5f && usesWucBackdrop(frame.activity->islandMaterial)) ||
                 (mix <= 0.5f && usesWucBackdrop(frame.activity->classicMaterial)));
             if (sideNeedsGlass && !currentHighContrast && !frame.sideHiddenStrip && !frame.sidePreview) {
-                updateWucBackdrop(true, bx, by, bw, bh, br);
+                if (workbench_ui::active(frame)) updateWorkbenchWucBackdrop({bx, by, bw, bh}, frame.workbenchView.page);
+                else updateWucBackdrop(true, bx, by, bw, bh, br);
             } else {
                 updateWucBackdrop(false, 0, 0, 0, 0, 0);
             }
@@ -5770,6 +5965,7 @@ struct Renderer::Resources {
             dc->BeginDraw();
             dc->Clear(ColorF(0, 0.f));
             paintSideDock(frame);
+            paintWorkbenchEntry(frame);
             drawFocusRing(frame);
             check(dc->EndDraw());
             return;
@@ -5779,7 +5975,8 @@ struct Renderer::Resources {
                 usesWucBackdrop(frame.activity->islandMaterial);
             if (tbNeedsGlass) {
                 const Box& cb = frame.taskbarCard;
-                updateWucBackdrop(true, cb.left, cb.top, cb.width, cb.height, std::min(cb.height * 0.5f, frame.activity->radius));
+                if (workbench_ui::active(frame)) updateWorkbenchWucBackdrop(cb, frame.workbenchView.page);
+                else updateWucBackdrop(true, cb.left, cb.top, cb.width, cb.height, std::min(cb.height * 0.5f, frame.activity->radius));
             } else {
                 updateWucBackdrop(false, 0, 0, 0, 0, 0);
             }
@@ -5796,7 +5993,7 @@ struct Renderer::Resources {
                 cardFrame.height = cardBox.height;
                 cardFrame.radius = std::min(cardBox.height * 0.5f, frame.activity->radius);
                 bool panel = frame.activity->card == Card::music && frame.activity->panel;
-                const bool isDualMusic = (frame.activity->card == Card::music && !panel && cardBox.width >= 480.f);
+                const bool isDualMusic = (frame.activity->card == Card::music && !panel);
                 float side = isDualMusic ? MusicLayout::coverBox.width : 50.f;
                 float coverX = isDualMusic ? MusicLayout::coverBox.left : 18.f;
                 float coverY = isDualMusic ? MusicLayout::coverBox.top : 16.f;
@@ -5816,21 +6013,25 @@ struct Renderer::Resources {
                     coverX + side * 0.5f, center,
                     frame.alternate ? 1.f : 0.f, side * 0.5f, {}
                 };
-                paintShell(RectF(cardBox.left, cardBox.top, cardBox.left + cardBox.width, cardBox.top + cardBox.height),
+                if (workbench_ui::active(frame)) {
+                    paintWorkbenchShell(cardBox, frame);
+                    clearWorkbenchDockArea(cardBox, frame.workbenchView.page);
+                } else paintShell(RectF(cardBox.left, cardBox.top, cardBox.left + cardBox.width, cardBox.top + cardBox.height),
                     cardFrame.radius, *frame.activity, false, true,
                     frame.audioPulse(), frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
                 auto origin = Matrix3x2F::Translation(cardBox.left, cardBox.top);
                 dc->SetTransform(origin);
                 dc->PushAxisAlignedClip(RectF(0, 0, cardBox.width, cardBox.height), D2D1_ANTIALIAS_MODE_ALIASED);
-                if (panel) paintPanel(cardFrame, origin, 1.f, side, coverX, coverY, center);
+                if (workbench_ui::active(frame)) paintWorkbench(cardFrame,origin);
+                else if (panel) paintPanel(cardFrame, origin, 1.f, side, coverX, coverY, center);
                 else if (frame.activity->card == Card::music) {
-                    paintMusic(cardFrame, origin, 1.f, 1.f, side, coverX, coverY, center);
-                    if (!isDualMusic) paintSessionPill(cardFrame, cardBox.width);
+                    paintExpandedMusic(cardFrame, origin, 1.f);
                 }
                 else paintActivity(cardFrame);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
             }
+            paintWorkbenchEntry(frame);
             drawFocusRing(frame);
             check(dc->EndDraw());
             return;
@@ -5919,7 +6120,8 @@ struct Renderer::Resources {
             (frame.height < 30.f && usesWucBackdrop(frame.activity->miniMaterial)) ||
             (frame.height >= 30.f && frame.height <= 100.f && usesWucBackdrop(frame.activity->classicMaterial)));
         if (isCurrentLuminousBackdrop) {
-            updateWucBackdrop(true, left, shellTop, frame.width, frame.height, frame.radius);
+            if (workbench_ui::active(frame)) updateWorkbenchWucBackdrop({left, shellTop, frame.width, frame.height}, frame.workbenchView.page);
+            else updateWucBackdrop(true, left, shellTop, frame.width, frame.height, frame.radius);
             if (reveal > 0.25f) {
                 const float halfCanvas = canvasWidth * 0.5f;
                 const float offset = std::round((Satellite::center(frame.width) - halfCanvas) * scale) / scale;
@@ -5943,7 +6145,11 @@ struct Renderer::Resources {
             coverX + side * 0.5f, center,
             frame.alternate ? 1.f : 0.f, side * 0.5f, {}
         };
-        paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius,
+        if (workbench_ui::active(frame)) {
+            paintWorkbenchShell({left, shellTop, frame.width, frame.height}, frame);
+            clearWorkbenchDockArea({left, shellTop, frame.width, frame.height}, frame.workbenchView.page);
+        } else paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height),
+            frame.radius,
             *frame.activity, frame.activity->card == Card::notice, frame.height > 100.f, frame.audioPulse(), frame.playing, &crystalParams,
             frame.hasCursor, frame.cursorX, frame.cursorY);
         const float effectiveStrip = frame.morphActive ? frame.stripMix : stripBlend;
@@ -5999,7 +6205,20 @@ struct Renderer::Resources {
             if (pushFade) {
                 dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), mainContentAlpha), nullptr);
             }
-            if (inlineStrip && frame.activity->card != Card::clock) {
+            if (workbench_ui::active(frame)) {
+                paintWorkbench(frame,origin);
+            } else if (!inlineStrip && hasWorkbenchEntry(frame)) {
+                Frame content = frame;
+                content.width = std::max(0.f,content.width - WorkbenchLayout::entryExtent);
+                const auto contentOrigin = Matrix3x2F::Translation(WorkbenchLayout::entryExtent,0.f) * origin;
+                dc->SetTransform(contentOrigin);
+                dc->PushAxisAlignedClip(RectF(0.f,0.f,content.width,content.height),D2D1_ANTIALIAS_MODE_ALIASED);
+                if (panel) paintPanel(content,contentOrigin,large,side,coverX,coverY,center);
+                else if (frame.activity->card == Card::music) paintMusic(content,contentOrigin,medium,large,side,coverX,coverY,center);
+                else paintActivity(content);
+                dc->PopAxisAlignedClip();
+                dc->SetTransform(origin);
+            } else if (inlineStrip && frame.activity->card != Card::clock) {
                 paintInlineStrip(frame);
             } else if (panel) paintPanel(frame,origin,large,side,coverX,coverY,center);
             else if (frame.activity->card==Card::music) paintMusic(frame,origin,medium,large,side,coverX,coverY,center);
@@ -6024,6 +6243,7 @@ struct Renderer::Resources {
         }
         dc->PopAxisAlignedClip();
         dc->SetTransform(Matrix3x2F::Identity());
+        paintWorkbenchEntry(frame);
         drawFocusRing(frame);
         check(dc->EndDraw());
     }
@@ -6037,7 +6257,7 @@ struct Renderer::Resources {
         const float opMul = opacity * std::clamp(frame.stripOpacity, 0.2f, 1.f);
 #ifdef DOTISLE_HAS_SKIA
         if (!frame.stripTiles.empty()) {
-            const float stripW = frame.stripTiles.back().x + frame.stripTiles.back().width + frame.stripTiles.front().x;
+            const float stripW = WorkbenchLayout::stripWidth(frame.stripTiles,hasWorkbenchEntry(frame));
             const uint64_t sig = skia_island::hashInlineStrip(frame, scale);
             if (drawSkiaLayer(skiaStripSlot, sig, stripW, stripH, opMul, [&](skia_island::RenderedLayer& out) {
                     float outW = stripW, outH = stripH;
@@ -6054,7 +6274,7 @@ struct Renderer::Resources {
 
         // 顶部内边缘 1px 柔和玻璃切面高光丝线，增强常驻胶囊的精密立体质感
         if (!frame.stripTiles.empty()) {
-            const float totalW = frame.stripTiles.back().x + frame.stripTiles.back().width + frame.stripTiles.front().x;
+            const float totalW = WorkbenchLayout::stripWidth(frame.stripTiles,hasWorkbenchEntry(frame));
             const float hilitePad = stripH * 0.5f;
             if (totalW > hilitePad * 2.f + 16.f) {
                 ink->SetColor(ColorF(0xffffffu));
@@ -6670,12 +6890,7 @@ struct Renderer::Resources {
             const float sec = lyricSampleSeconds.value_or(std::chrono::duration<float>(std::chrono::steady_clock::now() - lyricSwapAt).count());
             if (frame.activity->animation && !frame.activity->persistent.reducedMotion && !frame.alternate)
                 u = std::clamp(sec / lyricSwapDuration, 0.f, 1.f);
-            if (u >= 1.f) {
-                lyricSwapping = false;
-                prevCompactLine.Reset();
-                prevCompactSub.Reset();
-                prevExpandedLine.Reset();
-            }
+            if (u >= 1.f) finishLyricTransition();
         }
         return u;
     }
@@ -6852,9 +7067,9 @@ struct Renderer::Resources {
     }
 
 #ifdef DOTISLE_HAS_SKIA
-    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, SkiaLayerSlot* slotOverride = nullptr) {
+    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, SkiaLayerSlot& activeSlot) {
 #else
-    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center) {
+    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded) {
 #endif
         const MusicCardMode mode = frame.musicCardMode;
         const MusicLayout layout(frame.width, scale, mode);
@@ -6879,7 +7094,6 @@ struct Renderer::Resources {
             if (!frame.live) demo.emplace(demoMusicFrame(frame));
             const Frame& contentFrame = demo ? *demo : frame;
             const uint64_t sig = skia_island::hashMusicDualCard(contentFrame, accentRgb, scale, dualLyrics);
-            SkiaLayerSlot& activeSlot = slotOverride ? *slotOverride : skiaMusicSlot;
             if (drawSkiaLayer(activeSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
                     return skia_island::renderMusicDualCard(contentFrame, accentRgb, scale, out, dualLyrics);
                 })) {
@@ -6911,20 +7125,24 @@ struct Renderer::Resources {
         const float splitX = layout.splitX;
         const float w = frame.width;
         const float h = frame.height;
+        const float hoverMix = MusicLayout::transitionProgress(frame.lyricsHoverMix);
+        const bool lyricsOnly = mode == MusicCardMode::LyricsOnly;
+        const float controlsAlpha = lyricsOnly ? expanded * hoverMix : expanded;
+        const std::wstring songTitle = frame.live && !frame.live->title.empty() ? frame.live->title
+            : (frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"点屿音乐");
+        const std::wstring songArtist = frame.live && !frame.live->artist.empty() ? frame.live->artist
+            : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : L"等待播放器同步");
 
         // 1) 右上角唯一模式切换按钮（D2D1 降级路径与 Skia 路径 100% 对齐坐标，原设置按钮已替换）
         {
             const Box swBox = MusicLayout::modeSwitchBox(w);
             const float scx = swBox.left + swBox.width * 0.5f;
             const float scy = swBox.top + swBox.height * 0.5f;
-            const float swAlphaMul = mode == MusicCardMode::LyricsOnly
-                ? std::clamp(frame.lyricsHoverMix, 0.f, 1.f)
-                : 1.f;
             const bool swHot = frame.hover == Control::musicModeSwitch || frame.pressed == Control::musicModeSwitch;
             ink->SetColor(ColorF(ColorF::White));
-            ink->SetOpacity((frame.pressed == Control::musicModeSwitch ? 0.30f : swHot ? 0.22f : 0.10f) * expanded * swAlphaMul);
+            ink->SetOpacity((frame.pressed == Control::musicModeSwitch ? 0.30f : swHot ? 0.22f : 0.10f) * controlsAlpha);
             dc->FillEllipse(Ellipse(Point2F(scx, scy), 12.f, 12.f), ink.Get());
-            ink->SetOpacity((swHot ? 0.96f : 0.80f) * expanded * swAlphaMul);
+            ink->SetOpacity((swHot ? 0.96f : 0.80f) * controlsAlpha);
             if (mode == MusicCardMode::LyricsOnly) {
                 dc->DrawLine(Point2F(scx - 5.f, scy - 4.f), Point2F(scx + 5.f, scy - 4.f), ink.Get(), 1.4f);
                 dc->DrawLine(Point2F(scx - 7.f, scy), Point2F(scx + 7.f, scy), ink.Get(), 1.6f);
@@ -6949,14 +7167,14 @@ struct Renderer::Resources {
         }
 
         // 3) 左栏：专辑封面 + 歌名/歌手 + 全宽进度条 + 已播/-剩余时间 + 5 枚播控钮
-        paintCover(frame, origin, 1.f, expanded, side, coverX, coverY, center);
-        {
-            const float metaX = coverX + side + 14.f;
-            const float metaW = std::max(60.f, splitX - 18.f - metaX);
-            const std::wstring songTitle = frame.live && !frame.live->title.empty() ? frame.live->title
-                : (frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"点屿音乐");
-            const std::wstring songArtist = frame.live && !frame.live->artist.empty() ? frame.live->artist
-                : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : L"等待播放器同步");
+        if (layout.hasSessionTarget) {
+            const auto& box = MusicLayout::coverBox;
+            if (expanded < 1.f) dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), expanded), nullptr);
+            paintCover(frame, origin, 1.f, 1.f, box.width, box.left, box.top, box.top + box.height * 0.5f);
+            if (expanded < 1.f) dc->PopLayer();
+            const float metaX = box.left + box.width + 14.f;
+            const float metaW = std::max(60.f, splitX - (layout.dualPane ? 18.f : 54.f) - metaX);
             paintSourceBadge(frame, expanded);
             dc->PushAxisAlignedClip(RectF(metaX, 14.f, splitX - 12.f, 86.f), D2D1_ANTIALIAS_MODE_ALIASED);
             drawCachedUiText(songTitle, metaX, 27.f, metaW, 25.f, 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
@@ -6965,7 +7183,7 @@ struct Renderer::Resources {
         }
 
         // 左栏进度轨 + 彗星微光 + 下方左右双时间（已播 / -剩余）
-        {
+        if (layout.hasRail) {
             const float start = layout.railLeft;
             const float rail = layout.railY;
             const float length = layout.railWidth;
@@ -7027,7 +7245,7 @@ struct Renderer::Resources {
             }
         }
 
-        if (layout.hasButtons) {
+        if (layout.hasButtons && !lyricsOnly) {
             // 底部 5 枚均匀分布播控钮 + 音量悬停细轨
             controls(frame, expanded, origin);
             if (frame.hover == Control::audio && frame.volume >= 0) {
@@ -7040,6 +7258,7 @@ struct Renderer::Resources {
 
         // 4) 歌词区（并列模式与纯歌词模式渲染；纯播放器模式跳过）
         if (layout.hasLyrics) {
+            const float lyricAlpha = lyricsOnly ? expanded * std::lerp(1.f, 0.14f, hoverMix) : expanded;
             const float lx = lyricBox.left + 18.f;
             const float lw = lyricBox.width - 36.f;
             dc->PushAxisAlignedClip(RectF(lx - 2.f, 48.f, lx + lw + 2.f, h - 16.f), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -7051,12 +7270,12 @@ struct Renderer::Resources {
 
             const bool hasAnyLyrics = !curLine.empty() || !prevLine.empty() || !nextLine.empty();
             if (!hasAnyLyrics) {
-                drawCachedUiText(L"暂无歌词", lx, 80.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                drawCachedUiText(L"找到歌词后会自动显示", lx, 104.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(L"暂无歌词", lx, 80.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(L"找到歌词后会自动显示", lx, 104.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
             } else {
                 // 上一句歌词与译文（上方淡灰层次）
                 if (!prevLine.empty()) {
-                    drawCachedUiText(prevLine, lx, 52.f, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.42f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                    drawCachedUiText(prevLine, lx, 52.f, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.42f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
                 }
 
                 // 当前句主高亮歌词（居中锚点，保留卡拉OK逐字点亮/封面色高亮）
@@ -7070,24 +7289,65 @@ struct Renderer::Resources {
                     if (labels[0]->GetMaxWidth() != maxW) check(labels[0]->SetMaxWidth(maxW));
                     const float edge = sungEdge(frame, 0);
                     const float scrollShift = edge >= 0.f ? std::clamp(edge - lw * 0.58f, 0.f, std::max(0.f, measure(0) - lw)) : 0.f;
-                    lyric(frame, 0, lx - scrollShift, curY, expanded);
+                    lyric(frame, 0, lx - scrollShift, curY, lyricAlpha);
                 } else {
-                    drawCachedUiText(activeText, lx, curY, lw, 24.f, 15.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                    drawCachedUiText(activeText, lx, curY, lw, 24.f, 15.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
                 }
                 if (!curTrans.empty() && curTrans != activeText) {
-                    drawCachedUiText(curTrans, lx, curY + 24.f, lw, 19.f, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.72f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                    drawCachedUiText(curTrans, lx, curY + 24.f, lw, 19.f, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.72f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
                 }
 
                 // 下一句预告歌词与译文（底部渐隐淡灰层次）
                 if (!nextLine.empty() && nextLine != activeText) {
                     const float nextY = (!curTrans.empty() && curTrans != activeText) ? 134.f : 116.f;
-                    drawCachedUiText(nextLine, lx, nextY, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                    drawCachedUiText(nextLine, lx, nextY, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.40f * lyricAlpha, DWRITE_TEXT_ALIGNMENT_LEADING, false);
                 }
             }
             dc->PopAxisAlignedClip();
         }
+        if (lyricsOnly && controlsAlpha > 0.01f) {
+            const auto overlay = MusicLayout::lyricsControlFit(w, frame.lyricsHoverMix);
+            const auto overlayOrigin = Matrix3x2F::Scale(overlay.scale, overlay.scale) *
+                Matrix3x2F::Translation(overlay.left, overlay.top) * origin;
+            dc->SetTransform(overlayOrigin);
+            drawCachedUiText(songTitle, 58.f, 22.f, w - 116.f, 25.f, 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                0xffffffu, 0.98f * controlsAlpha, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+            drawCachedUiText(songArtist, 58.f, 48.f, w - 116.f, 20.f, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
+                0xffffffu, 0.68f * controlsAlpha, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+            controls(frame, controlsAlpha, overlayOrigin);
+            dc->SetTransform(origin);
+        }
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1.f);
+    }
+
+    // 每个模式在自己的设计尺寸上排版，淡出和淡入层各自适配当前帧，直至精确收敛到原尺寸。
+    void paintExpandedMusic(const Frame& frame, const Matrix3x2F& origin, float opacity) {
+        const bool switching = frame.prevMusicCardMode != frame.musicCardMode;
+        const float mix = switching ? frame.musicModeMix : 1.f;
+        auto paintMode = [&](MusicCardMode mode, float alpha, bool outgoing) {
+            if (alpha <= 0.01f) return;
+            Frame content = frame;
+            content.musicCardMode = mode;
+            content.width = MusicLayout::expandedWidthFor(mode);
+            content.height = MusicLayout::expandedHeightFor(mode);
+            const auto fit = MusicLayout::fit(frame.width, frame.height, mode, mix, outgoing);
+            const auto fitted = Matrix3x2F::Scale(fit.scale, fit.scale) *
+                Matrix3x2F::Translation(fit.left, fit.top) * origin;
+            dc->SetTransform(fitted);
+#ifdef DOTISLE_HAS_SKIA
+            paintMusicDualExpanded(content, fitted, alpha, outgoing ? skiaMusicPrevSlot : skiaMusicSlot);
+#else
+            paintMusicDualExpanded(content, fitted, alpha);
+#endif
+            dc->SetTransform(origin);
+        };
+        // 缩放贯穿整段动画，仅在中间五分之一交叠文字与播控，过半时同步切换命中层。
+        const float incoming = MusicLayout::transitionProgress((mix - 0.4f) / 0.2f);
+        if (switching) {
+            paintMode(frame.prevMusicCardMode, opacity * (1.f - incoming), true);
+        }
+        paintMode(frame.musicCardMode, opacity * incoming, false);
     }
 
     void paintMusic(const Frame& frame,const Matrix3x2F& origin,float medium,float large,float side,float coverX,float coverY,float center) {
@@ -7106,72 +7366,7 @@ struct Renderer::Resources {
             const float dualAlpha = std::clamp((frame.height - 56.f) / 64.f, 0.f, 1.f);
             const float eased = dualAlpha * dualAlpha * (3.f - 2.f * dualAlpha);
             if (eased > 0.01f && frame.width >= 200.f) {
-                auto smooth01 = [](float v) noexcept {
-                    const float c = std::clamp(v, 0.f, 1.f);
-                    return c * c * (3.f - 2.f * c);
-                };
-                // 将指定模式的内容按其稳态逻辑尺寸渲染并丝滑贴合到当前实时弹簧壳体内，零折行抖动、零闪屏
-#ifdef DOTISLE_HAS_SKIA
-                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale, SkiaLayerSlot* slotPtr) {
-#else
-                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale) {
-#endif
-                    if (alpha <= 0.01f) return;
-                    const float tgtW = MusicLayout::expandedWidthFor(mode);
-                    const float tgtH = MusicLayout::expandedHeightFor(mode);
-                    Frame modeFrame = frame;
-                    modeFrame.musicCardMode = mode;
-                    modeFrame.width = tgtW;
-                    modeFrame.height = tgtH;
-                    const bool nearSteady = std::abs(frame.width - tgtW) < 2.5f &&
-                                            std::abs(frame.height - tgtH) < 2.5f &&
-                                            std::abs(breathScale - 1.f) < 0.002f;
-                    if (nearSteady) {
-#ifdef DOTISLE_HAS_SKIA
-                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
-#else
-                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center);
-#endif
-                        return;
-                    }
-                    // 弹簧展开/收缩过渡中：等比微缩放居中贴合，并在胶囊刚离开收起态时平滑适配壳体
-                    const float fitScale = std::min(1.f, std::min(frame.width / tgtW, frame.height / tgtH));
-                    const float s = std::max(0.25f, fitScale * breathScale);
-                    const float tx = (frame.width - tgtW * s) * 0.5f;
-                    const float ty = (frame.height - tgtH * s) * 0.5f;
-                    D2D1_MATRIX_3X2_F prevTx{};
-                    dc->GetTransform(&prevTx);
-                    dc->SetTransform(Matrix3x2F::Scale(s, s, Point2F(0.f, 0.f)) *
-                                     Matrix3x2F::Translation(tx, ty) * prevTx);
-#ifdef DOTISLE_HAS_SKIA
-                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
-#else
-                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center);
-#endif
-                    dc->SetTransform(prevTx);
-                };
-
-                const bool crossFading = frame.musicModeMix < 0.999f && frame.prevMusicCardMode != frame.musicCardMode;
-                if (crossFading) {
-                    const float mix = std::clamp(frame.musicModeMix, 0.f, 1.f);
-                    const float outEase = smooth01(mix / 0.45f);
-                    const float inEase = smooth01((mix - 0.20f) / 0.80f);
-                    const float outAlpha = (1.f - outEase) * eased;
-                    const float inAlpha = inEase * std::max(expanded, eased);
-#ifdef DOTISLE_HAS_SKIA
-                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase), &skiaMusicPrevSlot);
-                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase), &skiaMusicSlot);
-#else
-                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase));
-                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase));
-#endif
-                } else {
-#ifdef DOTISLE_HAS_SKIA
-                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, &skiaMusicSlot);
-#else
-                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f);
-#endif
-                }
+                paintExpandedMusic(frame, origin, std::max(expanded, eased));
             }
             return;
         }
@@ -7406,6 +7601,7 @@ void Renderer::PauseRenderer() {
     resources->skiaMusicPrevSlot.reset();
     resources->skiaActivitySlot.reset();
     resources->skiaStripSlot.reset();
+    resources->skiaWorkbenchSlot.reset();
 #endif
     resources->satellite.Reset();
     if (resources->liquidGlass) {
@@ -7651,6 +7847,19 @@ std::optional<uint64_t> Renderer::nextHardwareRecoveryMs(uint64_t nowMs) const n
     if (!hwRetry) return std::nullopt;
     return render_lifecycle::nextActiveWarpHardwareRecoveryMs(active(), usingWarp(), hwRetry->backoff, nowMs);
 }
+// 音乐会话结束后复用最后一个已提交画面，封面、歌词与玻璃一起消失。
+bool Renderer::fadeLastFrame(float opacity) noexcept {
+    if (!resources || paused) return false;
+    try {
+        resources->setSurfaceOpacity(opacity);
+        return true;
+    } catch (HRESULT) {
+        return false;
+    } catch (const winrt::hresult_error&) {
+        return false;
+    }
+}
+
 bool Renderer::draw(const Frame& frame) {
     if (!resources) return false;
     if (paused) {

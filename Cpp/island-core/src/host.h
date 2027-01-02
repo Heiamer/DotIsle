@@ -34,6 +34,7 @@ struct Settings {
     static constexpr UINT hotkeysChanged = WM_APP+59;
     static constexpr UINT clipboardDragStart = WM_APP+61;
     static constexpr UINT identifyMonitors = WM_APP+63;
+    static constexpr UINT workbenchReady = WM_APP+64;
     struct HotkeyApplyRequest {
         hotkey_engine::HotkeyConfigMap config;
         std::string externalQuickHotkey;
@@ -62,6 +63,8 @@ struct Settings {
         bool saved = false;
     };
     std::atomic<std::shared_ptr<const QuickReply>> quickReply;
+    std::atomic<std::shared_ptr<const QuickReply>> workbenchReply;
+    std::atomic<std::shared_ptr<const QuickReply>> workbenchActionReply;
     struct Preview {
         unsigned mode{};
         float radius = 21, gap = 0;

@@ -53,10 +53,12 @@ struct TodoRow {
     std::wstring id, title, clock;
     bool operator==(const TodoRow&) const = default;
 };
-struct ShelfTile {
-    std::wstring id, path, name, sizeText;
-    bool isDirectory = false, missing = false;
-    bool operator==(const ShelfTile&) const = default;
+struct WorkbenchAudioRow {
+    std::wstring id, name;
+    int level = -1;
+    bool muted = false;
+    std::wstring actionId;
+    bool operator==(const WorkbenchAudioRow&) const = default;
 };
 struct QuotaMetric {
     std::wstring label, value, resetText;
@@ -68,6 +70,27 @@ struct QuotaRow {
     float hourPct = -1.f, weekPct = -1.f, percent = -1.f;
     std::vector<QuotaMetric> metrics;
     bool operator==(const QuotaRow&) const = default;
+};
+struct WorkbenchSnapshot {
+    std::vector<TodoRow> todos;
+    std::wstring timerId, timerTitle, timerValue, timerAction, meetingId, meetingTitle, meetingTime;
+    double timerRevision = 0;
+    bool timerRunning = false, canJoin = false;
+    float timerProgress = 0.f;
+    bool todosEnabled = true;
+    std::wstring dateLabel;
+    int dayOfMonth = 0, firstWeekday = 0, daysInMonth = 0, daysInPreviousMonth = 0;
+    int cpuPercent = -1, memPercent = -1;
+    std::vector<int> cpuHistory, memHistory;
+    std::vector<WorkbenchAudioRow> audioRows;
+    bool quotaEnabled = false, quotaPending = false;
+    std::vector<QuotaRow> quotaRows;
+    bool operator==(const WorkbenchSnapshot&) const = default;
+};
+struct ShelfTile {
+    std::wstring id, path, name, sizeText;
+    bool isDirectory = false, missing = false;
+    bool operator==(const ShelfTile&) const = default;
 };
 struct NoLyricDisplayConfig {
     std::wstring searching = L"Title";     // Title / Artist / Custom / Empty
@@ -101,6 +124,7 @@ struct TaskbarConfig {
 };
 struct Activity {
     std::optional<PanelGeometry> panel;
+    std::optional<WorkbenchSnapshot> workbench;
     std::wstring dockMode = L"Top"; // Top / Side / Taskbar
     bool dragToSideDock = true;
     SideDockConfig sideDock;

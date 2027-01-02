@@ -1,5 +1,7 @@
 #include "media_fallback.h"
 #include "media_polling.h"
+#include "netease_mem_sig.h"
+#include "kugou_mem_layout.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -649,6 +651,157 @@ void testAttentionGuardControllerLifecycle() {
     CHECK(loopExits.load() == 11);
 }
 
+void testNeteaseX64SignatureLayout() {
+    using namespace island::netease_sig;
+    auto buildInsn = [](std::span<const int16_t> pat, size_t dispAt, int32_t disp) {
+        std::vector<uint8_t> out(pat.size(), 0u);
+        for (size_t i = 0; i < pat.size(); ++i) out[i] = pat[i] < 0 ? 0u : static_cast<uint8_t>(pat[i]);
+        std::memcpy(out.data() + dispAt, &disp, 4u);
+        return out;
+    };
+    auto text = buildInsn(detail::kPlayerPattern, 3u, 1024);
+    const size_t posOff = text.size();
+    auto posBytes = buildInsn(detail::kPositionPattern, 4u, -16);
+    text.insert(text.end(), posBytes.begin(), posBytes.end());
+
+    const auto layout = locateX64SignatureLayout(text, 512u, 4096u);
+    CHECK(layout.has_value());
+    if (layout) {
+        CHECK(layout->playerRva == 512u + 7u + 1024u);
+        CHECK(layout->positionRva == 512u + posOff + 8u - 16u);
+    }
+    // 越界 imageSize 必须拒绝
+    CHECK(!locateX64SignatureLayout(text, 512u, 1600u).has_value());
+    // 重复签名产生歧义必须拒绝
+    auto dup = buildInsn(detail::kPlayerPattern, 3u, 1024);
+    text.insert(text.end(), dup.begin(), dup.end());
+    CHECK(!locateX64SignatureLayout(text, 512u, 4096u).has_value());
+
+    // PE32+ .text 节头解析与 x86 拒绝
+    std::vector<uint8_t> headers(130u, 0u);
+    headers[0] = 'M'; headers[1] = 'Z';
+    const uint32_t pe = 64u;
+    std::memcpy(headers.data() + 0x3Cu, &pe, 4u);
+    headers[64] = 'P'; headers[65] = 'E';
+    const uint16_t machine64 = 0x8664u, secCount = 1u, optSize = 2u, magic64 = 0x020Bu;
+    std::memcpy(headers.data() + 68u, &machine64, 2u);
+    std::memcpy(headers.data() + 70u, &secCount, 2u);
+    std::memcpy(headers.data() + 84u, &optSize, 2u);
+    std::memcpy(headers.data() + 88u, &magic64, 2u);
+    std::memcpy(headers.data() + 90u, ".text\0", 6u);
+    const uint32_t vlen = 400u, vstart = 1024u;
+    std::memcpy(headers.data() + 98u, &vlen, 4u);
+    std::memcpy(headers.data() + 102u, &vstart, 4u);
+    const auto sec = locateTextSection(headers, 4096u);
+    CHECK(sec.has_value() && sec->start == 1024u && sec->length == 400u);
+    CHECK(!locateTextSection(headers, 1423u).has_value());
+    CHECK(!locateTextSection(std::span<const uint8_t>(headers.data(), 129u), 4096u).has_value());
+    const uint16_t machine32 = 0x014Cu;
+    std::memcpy(headers.data() + 68u, &machine32, 2u);
+    CHECK(!locateTextSection(headers, 4096u).has_value());
+}
+
+void testKuGouPeSignatureAndProfiles() {
+    using namespace island::kugou_layout;
+    // 1. 构建档案：指纹匹配成功，缺失指纹时绝不降级到版本号匹配
+    const auto matched = matchKuGouBuildProfile(
+        PeBuildFingerprint{0x6AC9EC86u, 4'587'520u},
+        PeBuildFingerprint{0x6B113F64u, 39'997'440u},
+        FileVersionQuad{1, 2, 0, 523},
+        FileVersionQuad{20, 1, 71, 28046});
+    CHECK(matched.has_value());
+    if (matched) {
+        CHECK(matched->positionRva == 0x3949F8u);
+        CHECK(matched->durationRva == 0x02457698u);
+        CHECK(matched->durationChainLen == 2u);
+        CHECK(matched->graphRva == 0x3956C8u);
+    }
+    CHECK(!matchKuGouBuildProfile(
+        std::nullopt, std::nullopt,
+        FileVersionQuad{1, 2, 0, 523},
+        FileVersionQuad{20, 1, 71, 28046}).has_value());
+
+    // 2. 合成完整 x64 PE32+ 镜像验证酷狗离线签名反解
+    constexpr size_t kTextRva = 0x1000u, kTextRaw = 0x200u, kTextSize = 0x400u;
+    constexpr size_t kRdataRva = 0x2000u, kRdataRaw = 0x600u, kRdataSize = 0x200u;
+    constexpr size_t kDataRva = 0x3000u, kDataRaw = 0x800u, kDataSize = 0x200u;
+    constexpr size_t kSingletonRva = kTextRva + 0x20u;
+    constexpr size_t kRootCtorRva = kTextRva + 0x100u;
+    constexpr size_t kSongCtorRva = kTextRva + 0x200u;
+    constexpr size_t kRootSlotRva = kDataRva + 0x40u;
+    constexpr size_t kPlayerVtblRva = kRdataRva + 0x10u;
+    constexpr size_t kSongVtblRva = kRdataRva + 0x80u;
+    constexpr size_t kSongSecVtblRva = kRdataRva + 0xA0u;
+
+    auto writeU16 = [](std::vector<uint8_t>& b, size_t off, uint16_t v) { std::memcpy(b.data() + off, &v, 2u); };
+    auto writeU32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) { std::memcpy(b.data() + off, &v, 4u); };
+    auto writePat = [](std::vector<uint8_t>& b, size_t raw, std::span<const int16_t> pat) {
+        for (size_t i = 0; i < pat.size(); ++i) b[raw + i] = pat[i] < 0 ? 0x90u : static_cast<uint8_t>(pat[i]);
+    };
+    auto patchRip = [](std::vector<uint8_t>& b, size_t baseRaw, size_t baseRva, size_t dispOff, size_t targetRva) {
+        const int64_t nextRip = static_cast<int64_t>(baseRva + dispOff + 4u);
+        const int32_t disp = static_cast<int32_t>(static_cast<int64_t>(targetRva) - nextRip);
+        std::memcpy(b.data() + baseRaw + dispOff, &disp, 4u);
+    };
+
+    std::vector<uint8_t> image(kDataRaw + kDataSize, 0u);
+    writeU16(image, 0u, 0x5A4Du);
+    writeU32(image, 0x3Cu, 0x80u);
+    image[0x80] = 'P'; image[0x81] = 'E';
+    writeU16(image, 0x84u, 0x8664u);
+    writeU16(image, 0x86u, 3u);
+    writeU16(image, 0x94u, 0x10u);
+    writeU16(image, 0x98u, 0x020Bu);
+    auto writeSec = [&](size_t off, const char* name, uint32_t vsz, uint32_t vrva, uint32_t rsz, uint32_t roff, uint32_t ch) {
+        std::memcpy(image.data() + off, name, std::min<size_t>(8u, std::strlen(name)));
+        writeU32(image, off + 8u, vsz);
+        writeU32(image, off + 12u, vrva);
+        writeU32(image, off + 16u, rsz);
+        writeU32(image, off + 20u, roff);
+        writeU32(image, off + 36u, ch);
+    };
+    const size_t secTable = 0x98u + 0x10u;
+    writeSec(secTable + 0u, ".text", kTextSize, kTextRva, kTextSize, kTextRaw, 0x60000020u);
+    writeSec(secTable + 40u, ".rdata", kRdataSize, kRdataRva, kRdataSize, kRdataRaw, 0x40000040u);
+    writeSec(secTable + 80u, ".data", kDataSize, kDataRva, kDataSize, kDataRaw, 0xC0000040u);
+
+    const size_t singletonRaw = kTextRaw + (kSingletonRva - kTextRva);
+    writePat(image, singletonRaw, detail::kSingletonPattern);
+    patchRip(image, singletonRaw, kSingletonRva, 3u, kRootSlotRva);
+    patchRip(image, singletonRaw, kSingletonRva, 24u, kRootSlotRva);
+    patchRip(image, singletonRaw, kSingletonRva, 52u, kRootCtorRva);
+    patchRip(image, singletonRaw, kSingletonRva, 82u, kRootSlotRva);
+
+    const size_t rootCtorRaw = kTextRaw + (kRootCtorRva - kTextRva);
+    writePat(image, rootCtorRaw, detail::kRootCtorPattern);
+    patchRip(image, rootCtorRaw, kRootCtorRva, 34u, kPlayerVtblRva);
+    patchRip(image, rootCtorRaw, kRootCtorRva, 81u, kSongCtorRva);
+
+    const size_t songCtorRaw = kTextRaw + (kSongCtorRva - kTextRva);
+    writePat(image, songCtorRaw + 8u, detail::kSongVtableSetupPattern);
+    patchRip(image, songCtorRaw, kSongCtorRva, 11u, kSongVtblRva);
+    patchRip(image, songCtorRaw, kSongCtorRva, 21u, kSongSecVtblRva);
+
+    const auto layout = resolveKuGouModuleLayout(image);
+    CHECK(layout.has_value());
+    if (layout) {
+        CHECK(layout->rootRva == kRootSlotRva);
+        CHECK(layout->playerVtableRva == kPlayerVtblRva);
+        CHECK(layout->songVtableRva == kSongVtblRva);
+    }
+
+    // 时间轴边界校验
+    CHECK(isValidKuGouTimelineMs(240000, 120000));
+    CHECK(isValidKuGouTimelineMs(240000, 241000));
+    CHECK(!isValidKuGouTimelineMs(0, 1000));
+    CHECK(!isValidKuGouTimelineMs(240000, -1));
+    CHECK(!isValidKuGouTimelineMs(240000, 245000));
+
+    // 破坏根槽可写属性必须拒绝
+    writeU32(image, secTable + 80u + 36u, 0x40000040u);
+    CHECK(!resolveKuGouModuleLayout(image).has_value());
+}
+
 } // namespace
 
 int main() {
@@ -663,6 +816,8 @@ int main() {
     testNeteaseNativeAndCdpProbeBackoff();
     testExpiringPidMapLongRunCleanup();
     testAttentionGuardControllerLifecycle();
+    testNeteaseX64SignatureLayout();
+    testKuGouPeSignatureAndProfiles();
 
     std::printf("media_fallback_test: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

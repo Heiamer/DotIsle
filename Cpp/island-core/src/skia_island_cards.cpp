@@ -4,6 +4,7 @@
 #include "quota_logos.h"
 #include "skia_widget_glyphs.h"
 #include "yoga_skia_ui.h"
+#include "workbench_painter.h"
 
 #ifdef _MSC_VER
 #pragma warning(push, 0)
@@ -14,6 +15,7 @@
 #include <include/core/SkData.h>
 #include <include/core/SkImage.h>
 #include <include/core/SkPaint.h>
+#include <include/core/SkPathBuilder.h>
 #include <include/core/SkPixmap.h>
 #include <include/core/SkRRect.h>
 #include <include/core/SkShader.h>
@@ -537,10 +539,139 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
 
 void adaptBgraForLightShell(RenderedLayer& out) noexcept;
 
-bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, RenderedLayer& out, LyricPass& lyrics) {
-    const ScopedFontFamily fontFamily(frame.activity ? std::wstring_view(frame.activity->fontFamily) : std::wstring_view{});
+uint64_t hashWorkbench(const Frame &frame, float dpiScale) noexcept {
+    if (!frame.activity || !frame.activity->workbench)
+        return 0;
+    Hasher h;
+    const auto &s = *frame.activity->workbench;
+    const auto &view = frame.workbenchView;
+    h.f32(dpiScale);
+    h.wstr(frame.activity->fontFamily);
+    h.wstr(frame.activity->islandMaterial);
+    h.i32(static_cast<int32_t>(view.page));
+    h.i32(static_cast<int32_t>(view.lead));
+    h.i32(view.reversed);
+    h.u64(view.todoOffset);
+    h.u64(view.quotaIndex);
+    h.i32(view.rest);
+    h.i32(view.focusMinutes);
+    h.i32(view.restMinutes);
+    h.i32(static_cast<int32_t>(frame.workbenchPreviousPage));
+    h.f32(frame.workbenchPageMix);
+    h.i32(frame.workbenchPinned);
+    h.i32(frame.highContrast);
+    h.u64(frame.hcWindowBg);
+    h.u64(frame.hcWindowText);
+    h.u64(frame.hcHighlight);
+    const bool home = view.page == WorkbenchPage::home;
+    if (home || view.page == WorkbenchPage::focus) {
+        h.i32(frame.muted);
+        h.wstr(s.timerId);
+        h.wstr(s.timerValue);
+        h.wstr(s.timerTitle);
+        h.wstr(s.timerAction);
+        h.i32(s.timerRunning);
+        h.f32(s.timerProgress);
+    }
+    if (home || view.page == WorkbenchPage::calendar) {
+        h.wstr(s.dateLabel);
+        h.i32(s.dayOfMonth);
+        h.i32(s.daysInMonth);
+        h.i32(s.firstWeekday);
+        h.i32(s.daysInPreviousMonth);
+        h.wstr(s.meetingId);
+        h.wstr(s.meetingTitle);
+        h.wstr(s.meetingTime);
+        h.i32(s.canJoin);
+    }
+    if (view.page == WorkbenchPage::todos || (home && view.lead == WorkbenchLead::todos)) {
+        h.u64(s.todos.size());
+        h.i32(s.todosEnabled);
+        const size_t offset =
+            home ? 0u
+                 : std::min<size_t>(view.todoOffset, s.todos.size() > WorkbenchLayout::visibleRows
+                                                         ? s.todos.size() - WorkbenchLayout::visibleRows
+                                                         : 0u);
+        for (size_t i = offset; i < std::min(s.todos.size(), offset + WorkbenchLayout::visibleRows); ++i) {
+            h.wstr(s.todos[i].id);
+            h.wstr(s.todos[i].title);
+            h.wstr(s.todos[i].clock);
+        }
+    }
+    if (home) {
+        h.wstr(frame.workbenchActionMessage);
+        h.i32(s.cpuPercent);
+        h.i32(s.memPercent);
+        for (int value : s.cpuHistory)
+            h.i32(value);
+        for (int value : s.memHistory)
+            h.i32(value);
+        for (const auto &row : s.audioRows) {
+            h.wstr(row.id);
+            h.wstr(row.name);
+            h.i32(row.level);
+            h.i32(row.muted);
+        }
+    }
+    if (view.page == WorkbenchPage::music ||
+        (home && WorkbenchLayout::lead(view, frame.live.get()) != WorkbenchLead::todos)) {
+        h.i32(workbench_ui::musicAvailable(frame.live.get()));
+        h.i32(frame.muted);
+        if (workbench_ui::musicAvailable(frame.live.get())) {
+            h.wstr(frame.live->title);
+            h.wstr(frame.live->artist);
+            h.wstr(frame.live->prevLine);
+            h.wstr(frame.live->line);
+            h.wstr(frame.live->translation);
+            h.wstr(frame.live->nextLine);
+            h.i32(frame.live->playing);
+            h.f32(workbench_ui::musicProgress(frame));
+            if (home || view.page == WorkbenchPage::music) {
+                const auto wholeSeconds = [](double value) noexcept {
+                    return static_cast<int32_t>(std::clamp(std::isfinite(value) ? value : 0., 0., 359999.));
+                };
+                h.i32(wholeSeconds(frame.live->position));
+                h.i32(wholeSeconds(frame.live->duration));
+                h.i32(wholeSeconds(std::max(0., frame.live->duration - frame.live->position)));
+            }
+            h.u64(reinterpret_cast<uintptr_t>(frame.live->artwork.get()));
+            h.i32(frame.live->canSeek);
+            h.i32(std::isfinite(frame.live->duration) && frame.live->duration > 0.);
+            h.i32(frame.live->canChangeShuffle);
+            h.i32(frame.live->shuffleActive);
+        }
+    }
+    if (view.page == WorkbenchPage::quota) {
+        h.i32(s.quotaEnabled);
+        h.i32(s.quotaPending);
+        h.u64(s.quotaRows.size());
+        for (const auto &q : s.quotaRows) {
+            h.wstr(q.provider);
+            h.wstr(q.name);
+            h.wstr(q.plan);
+            h.wstr(q.status);
+            h.wstr(q.detail);
+            h.f32(q.hourPct);
+            h.f32(q.weekPct);
+            h.f32(q.percent);
+            for (const auto &m : q.metrics) {
+                h.wstr(m.label);
+                h.wstr(m.value);
+                h.wstr(m.resetText);
+                h.f32(m.remaining);
+            }
+        }
+    }
+    return h.h;
+}
+
+bool renderMusicDualCard(const Frame &frame, unsigned accentRgb, float dpiScale, RenderedLayer &out,
+                         LyricPass &lyrics) {
+    const ScopedFontFamily fontFamily(frame.activity ? std::wstring_view(frame.activity->fontFamily)
+                                                     : std::wstring_view{});
     const float w = frame.width, h = frame.height;
-    if (w < 300.f || h < 140.f) return false;
+    if (w < 300.f || h < 140.f)
+        return false;
     const float sc = std::clamp(dpiScale, 0.5f, 4.f);
     const Target target = openLayer(out, w, h, sc);
     if (!target.canvas) return false;
@@ -1048,7 +1179,8 @@ struct CardPainter {
                 const std::string label = wideToUtf8(block.label), text = wideToUtf8(block.text);
                 if (block.kind == L"progress") {
                     row->add(UiNode::label(label, 13.f, 500, kTextSec));
-                    row->add(UiNode::progressBar(6.f, std::clamp(block.value, 0.f, 1.f), tone, 0x33FFFFFFu)->setGrow(1.f));
+                    row->add(UiNode::progressBar(6.f, std::clamp(block.value, 0.f, 1.f), tone, 0x33FFFFFFu)
+                                 ->setGrow(1.f));
                 } else if (!label.empty() && !text.empty()) {
                     row->add(UiNode::label(label, 13.f, 500, kTextSec)->setShrink(0.f));
                     row->add(UiNode::label(text, 13.f, 600, kTextPri, TextAlign::Right)->setGrow(1.f));
@@ -1063,17 +1195,138 @@ struct CardPainter {
         const auto count = static_cast<unsigned>(card.buttons.size());
         for (unsigned i = 0; i < count; ++i) {
             const Box box = extensionButtonBox(kCardW, kCardH, i, count);
-            if (box.width > 0.f) pill(box, wideToUtf8(card.buttons[i].label), i == 0 ? tone : 0u, extensionButtonControl(i), card.buttons[i].enabled);
+            if (box.width > 0.f)
+                pill(box, wideToUtf8(card.buttons[i].label), i == 0 ? tone : 0u, extensionButtonControl(i),
+                     card.buttons[i].enabled);
         }
     }
 };
 
 } // namespace
 
-uint64_t hashExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiScale) noexcept {
+void adaptBgraForLightShell(RenderedLayer &out) noexcept;
+
+bool renderWorkbench(const Frame &frame, float dpiScale, RenderedLayer &out) {
+    if (!workbench_ui::active(frame))
+        return false;
+    const ScopedFontFamily fontFamily(frame.activity->fontFamily);
+    const float sc = std::clamp(dpiScale, .5f, 4.f);
+    const auto target = openLayer(out, WorkbenchLayout::widthFor(frame.workbenchView.page),
+                                  WorkbenchLayout::heightFor(frame.workbenchView.page), sc);
+    if (!target.canvas)
+        return false;
+    struct Painter {
+        SkCanvas &c;
+        float sc;
+        void round(Box b, float radius, unsigned rgb, float alpha) {
+            fillRound(c, b, radius, argbF(alpha, rgbToArgb(rgb)));
+        }
+        void strokeRound(Box b, float radius, unsigned rgb, float alpha, float stroke = 1.f) {
+            const float half = stroke * .5f;
+            auto p = fillOf(argbF(alpha, rgbToArgb(rgb)));
+            p.setStyle(SkPaint::kStroke_Style);
+            p.setStrokeWidth(stroke);
+            c.drawRRect(SkRRect::MakeRectXY(
+                            SkRect::MakeXYWH(b.left + half, b.top + half, std::max(0.f, b.width - stroke),
+                                             std::max(0.f, b.height - stroke)),
+                            std::max(0.f, radius - half), std::max(0.f, radius - half)),
+                        p);
+        }
+        void line(float x1, float y1, float x2, float y2, unsigned rgb, float alpha, float stroke) {
+            auto p = fillOf(argbF(alpha, rgbToArgb(rgb)));
+            p.setStrokeWidth(stroke);
+            p.setStrokeCap(SkPaint::kRound_Cap);
+            c.drawLine(x1, y1, x2, y2, p);
+        }
+        void circle(float x, float y, float radius, unsigned rgb, float alpha, float stroke) {
+            auto p = fillOf(argbF(alpha, rgbToArgb(rgb)));
+            p.setStyle(SkPaint::kStroke_Style);
+            p.setStrokeWidth(stroke);
+            c.drawCircle(x, y, radius, p);
+        }
+        bool brandLogo(Box b, std::wstring_view provider) {
+            return drawBrandLogoSkia(c, provider, b.left + b.width * .5f, b.top + b.height * .5f,
+                                     std::min(b.width, b.height));
+        }
+        void artwork(Box b, float radius, const std::shared_ptr<const Artwork> &art) {
+            c.save();
+            c.clipRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(b.left, b.top, b.width, b.height), radius, radius),
+                        true);
+            if (auto img = makeArtworkImage(art))
+                c.drawImageRect(img, SkRect::MakeXYWH(b.left, b.top, b.width, b.height),
+                                SkSamplingOptions(SkFilterMode::kLinear));
+            else {
+                round(b, radius, 0x25262bu, 1.f);
+                workbench_ui::glyph(*this, workbench_ui::Glyph::note, b, 0xb5bbc5u);
+            }
+            c.restore();
+        }
+        void triangle(float x1, float y1, float x2, float y2, float x3, float y3, unsigned rgb, float alpha) {
+            SkPathBuilder path;
+            path.moveTo(x1, y1);
+            path.lineTo(x2, y2);
+            path.lineTo(x3, y3);
+            path.close();
+            c.drawPath(path.detach(), fillOf(argbF(alpha, rgbToArgb(rgb))));
+        }
+        void arc(float x, float y, float radius, float start, float end, unsigned rgb, float alpha,
+                 float stroke) {
+            constexpr unsigned segments = 12u;
+            for (unsigned i = 0; i < segments; ++i) {
+                const float a = start + (end - start) * static_cast<float>(i) / static_cast<float>(segments);
+                const float b =
+                    start + (end - start) * static_cast<float>(i + 1u) / static_cast<float>(segments);
+                line(x + radius * std::cos(a), y + radius * std::sin(a), x + radius * std::cos(b),
+                     y + radius * std::sin(b), rgb, alpha, stroke);
+            }
+        }
+        void text(Box b, std::wstring_view value, float size, int weight, unsigned rgb, float alpha,
+                  bool centered, bool trailing = false) {
+            c.save();
+            c.clipRect(SkRect::MakeXYWH(b.left, b.top, b.width, b.height));
+            const auto align = centered   ? TextAlign::Center
+                               : trailing ? TextAlign::Right
+                                          : TextAlign::Left;
+            drawTextInBox(c, b.left, b.top, b.width, b.height, sc, wideToUtf8(value), size, weight,
+                          argbF(alpha, rgbToArgb(rgb)), align);
+            c.restore();
+        }
+        void editText(Box b, std::wstring_view value, unsigned first, unsigned last, bool caret, unsigned rgb,
+                      unsigned accent) {
+            const size_t start = std::min<size_t>(first, value.size()),
+                         end = std::min<size_t>(last, value.size());
+            const auto measure = [&](size_t offset) {
+                return measureLabel(wideToUtf8(value.substr(0, offset)), 12.f, 500);
+            };
+            const float x1 = measure(start), x2 = measure(end), total = measure(value.size());
+            const float scroll =
+                std::clamp(x2 - b.width + WorkbenchLayout::editorScrollInset, 0.f,
+                           std::max(0.f, total - b.width + WorkbenchLayout::editorScrollInset));
+            c.save();
+            c.clipRect(SkRect::MakeXYWH(b.left, b.top, b.width, b.height));
+            if (start != end)
+                round({b.left + std::min(x1, x2) - scroll,
+                       b.top + (b.height - WorkbenchLayout::editorCaretHeight) * .5f, std::abs(x2 - x1),
+                       WorkbenchLayout::editorCaretHeight},
+                      2.f, accent, .3f);
+            drawTextInBox(c, b.left - scroll, b.top, std::max(4096.f, total + 20.f), b.height, sc,
+                          wideToUtf8(value), 12.f, 500, rgbToArgb(rgb));
+            if (caret && start == end)
+                round({b.left + x2 - scroll, b.top + (b.height - WorkbenchLayout::editorCaretHeight) * .5f,
+                       WorkbenchLayout::editorCaretWidth, WorkbenchLayout::editorCaretHeight},
+                      .5f, accent, 1.f);
+            c.restore();
+        }
+    } painter{*target.canvas, sc};
+    workbench_ui::paint(frame, painter);
+    return true;
+}
+
+uint64_t hashExpandedActivity(const Frame &frame, unsigned tintRgb, float dpiScale) noexcept {
     Hasher h;
-    if (!frame.activity) return 0;
-    const auto& card = *frame.activity;
+    if (!frame.activity)
+        return 0;
+    const auto &card = *frame.activity;
     h.i32(static_cast<int32_t>(card.card));
     h.u64(tintRgb);
     h.f32(dpiScale);
@@ -1184,6 +1437,7 @@ uint64_t hashInlineStrip(const Frame& frame, float dpiScale) noexcept {
     const auto& card = *frame.activity;
     h.wstr(card.fontFamily);
     h.f32(dpiScale);
+    h.i32(frame.workbenchEntry.width > 0.f && frame.workbenchEntry.height > 0.f);
     h.wstr(card.classicMaterial);
     h.i32(static_cast<int32_t>(card.persistent.stripStyle));
     h.i32(frame.stripHoverTile);
@@ -1228,7 +1482,7 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
     const ScopedFontFamily fontFamily(card.fontFamily);
     const bool thin = card.persistent.stripStyle == persistent::StripStyle::Inline;
     outDipH = thin ? 34.f : 42.f;
-    outDipW = frame.stripTiles.back().x + frame.stripTiles.back().width + frame.stripTiles.front().x;
+    outDipW = WorkbenchLayout::stripWidth(frame.stripTiles,frame.workbenchEntry.width > 0.f && frame.workbenchEntry.height > 0.f);
     if (outDipW < 16.f) return false;
     const float sc = std::clamp(dpiScale, 0.5f, 4.f);
     const Target target = openLayer(out, outDipW, outDipH, sc);

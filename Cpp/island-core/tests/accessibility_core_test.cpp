@@ -1,5 +1,6 @@
 #include "accessibility_core.h"
 #include "accessibility_contrast_core.h"
+#include "workbench_input.h"
 
 #ifdef _WIN32
 #include "accessibility_uia.h"
@@ -758,11 +759,12 @@ void testWin32UiaProviderLifecycleAndCom() {
     if (!hwnd) return;
 
     std::wstring lastInvokedId;
+    SemanticNode lastInvokedNode;
     std::wstring lastFocusedId;
     auto uia = std::make_unique<IslandUiaHost>(
         hwnd,
         IslandUiaCallbacks{
-            [&](const SemanticNode& node) { lastInvokedId = node.automationId; },
+            [&](const SemanticNode& node) { lastInvokedId = node.automationId; lastInvokedNode = node; },
             [&](const std::wstring& id) { lastFocusedId = id; },
         });
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(uia.get()));
@@ -878,6 +880,27 @@ void testWin32UiaProviderLifecycleAndCom() {
     CHECK(SUCCEEDED(focusedFrag->SetFocus()));
     CHECK(lastFocusedId == L"dotisle.media.play");
 
+    // 数值模式复用原调用回调，验证绝对值与断开生命周期。
+    auto rangeTree = buildSemanticTree(snap);
+    const auto* seekNode = rangeTree.findByAutomationId(L"dotisle.media.seek");
+    CHECK(seekNode != nullptr);
+    IRawElementProviderFragment* seekFragment = nullptr;
+    if (seekNode) CHECK(SUCCEEDED(rootFragRoot->ElementProviderFromPoint(seekNode->bounds.left + seekNode->bounds.width * .5,
+        seekNode->bounds.top + seekNode->bounds.height * .5, &seekFragment)));
+    CHECK(seekFragment != nullptr);
+    IRangeValueProvider* rangeProvider = nullptr;
+    if (seekFragment) CHECK(SUCCEEDED(seekFragment->QueryInterface(__uuidof(IRangeValueProvider), reinterpret_cast<void**>(&rangeProvider))));
+    CHECK(rangeProvider != nullptr);
+    if (rangeProvider) {
+        double minimum = -1., maximum = -1.;
+        CHECK(SUCCEEDED(rangeProvider->get_Minimum(&minimum)) && minimum == 0.);
+        CHECK(SUCCEEDED(rangeProvider->get_Maximum(&maximum)) && maximum == 100.);
+        CHECK(rangeProvider->SetValue(101.) == E_INVALIDARG);
+        CHECK(SUCCEEDED(rangeProvider->SetValue(37.)));
+        CHECK(lastInvokedNode.rangeValueAction && lastInvokedNode.rangeValue == 37.);
+        CHECK_NEAR(semanticSeekProgress(.85f, lastInvokedNode), .37f, .001);
+    }
+
     // 3. Disconnect & destroy window while external COM refs are still held!
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     uia->disconnect();
@@ -893,6 +916,8 @@ void testWin32UiaProviderLifecycleAndCom() {
     CHECK(playSimple->GetPropertyValue(UIA_NamePropertyId, &afterDisconnect) == UIA_E_ELEMENTNOTAVAILABLE);
     VariantClear(&afterDisconnect);
     CHECK(playInvoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE);
+    if (rangeProvider) { CHECK(rangeProvider->SetValue(37.) == UIA_E_ELEMENTNOTAVAILABLE); rangeProvider->Release(); }
+    if (seekFragment) seekFragment->Release();
     UiaRect deadRect{};
     CHECK(focusedFrag->get_BoundingRectangle(&deadRect) == UIA_E_ELEMENTNOTAVAILABLE);
     IRawElementProviderFragment* deadNav = nullptr;
@@ -912,7 +937,216 @@ void testWin32UiaProviderLifecycleAndCom() {
 
 }  // namespace
 
+void testWorkbenchRequestIsolationAndGeometry() {
+    WorkbenchInputSession input;
+    input.change(L"下午三点发排期");
+    const auto parse = input.begin();
+    CHECK(!input.receive(parse - 1, L"旧令牌", L"旧结果", false));
+    CHECK(input.pending);
+    CHECK(input.receive(parse, L"预览令牌", L"今天十五点", false));
+    CHECK(input.draft == L"下午三点发排期" && !input.token.empty());
+    input.change(L"明天三点发排期");
+    CHECK(input.token.empty());
+    CHECK(!input.receive(parse, L"旧令牌", L"旧结果", true));
+    const auto retry = input.begin();
+    CHECK(input.receive(retry, {}, L"请确认时间", false));
+    CHECK(input.draft == L"明天三点发排期");
+    input.clear();
+    CHECK(input.begin() > retry);
+    input.pending = false;
+    input.change(L"保留草稿");
+    input.token = L"旧预览";
+    const auto requestBeforeDisable = input.request;
+    CHECK(!input.allowTodos(false));
+    CHECK(input.draft == L"保留草稿" && input.token.empty() && input.message == L"待办已关闭");
+    CHECK(input.request == requestBeforeDisable && !input.pending);
+    CHECK(input.allowTodos(true));
+    WorkbenchSeekSession seek;
+    seek.begin(L"曲目甲", L"来源甲");
+    CHECK(seek.matches(L"曲目甲", L"来源甲"));
+    CHECK(!seek.matches(L"曲目乙", L"来源甲"));
+    CHECK(!seek.matches(L"曲目甲", L"来源乙"));
+    seek.clear();
+    CHECK(!seek.matches(L"曲目甲", L"来源甲"));
+    SemanticNode absoluteSeek; absoluteSeek.rangeValueAction = true; absoluteSeek.rangeValue = 37.;
+    CHECK_NEAR(semanticSeekProgress(.85f, absoluteSeek), .37f, .001);
+    absoluteSeek.rangeValueAction = false;
+    CHECK_NEAR(semanticSeekProgress(.85f, absoluteSeek), .90f, .001);
+
+    for (const float scale : {1.f, 1.5f, 2.f}) {
+        auto snap = makeBaseSnapshot(Card::timer);
+        auto card = std::make_shared<Activity>(*snap.activity);
+        auto& workbench = card->workbench.emplace();
+        TodoRow todo; todo.id = L"待办甲"; todo.title = L"发排期";
+        workbench.todos.push_back(todo);
+        workbench.timerId = L"计时甲"; workbench.timerAction = L"pause"; workbench.timerRunning = true; workbench.timerRevision = 123.;
+        workbench.meetingId = L"会议甲"; workbench.canJoin = true;
+        workbench.quotaEnabled = true;
+        workbench.quotaRows = {
+            {L"claude", L"Claude Code", L"Pro", L"OK", L"78%", 78.f, 64.f, 78.f,
+                {{L"5 小时窗口", L"78%", L"03:15 重置 · 剩 1.1小时", 78.f}, {L"每周额度", L"64%", L"12/31 10:57 重置 · 剩 3.4天", 64.f}}},
+            {L"codex", L"Codex", L"Plus", L"OK", L"42%", 42.f, 81.f, 42.f,
+                {{L"5 小时窗口", L"42%", L"04:00 重置 · 剩 1.9小时", 42.f}}},
+        };
+        snap.activity = card; snap.tier = 2; snap.workbenchOpen = true;
+        snap.dpiScale = scale; snap.windowScreenLeft = 144.; snap.windowScreenTop = -100.;
+        snap.frameWidthDip = WorkbenchLayout::width; snap.frameHeightDip = WorkbenchLayout::height;
+        snap.workbenchPanel = {140.f, 14.f, WorkbenchLayout::width, WorkbenchLayout::height};
+        auto tree = buildSemanticTree(snap);
+        CHECK(tree.root.name == L"点屿工作台");
+        CHECK(tree.findByAutomationId(L"dotisle.action.close") == nullptr);
+        for (const auto page : {WorkbenchPage::home, WorkbenchPage::music, WorkbenchPage::calendar, WorkbenchPage::focus, WorkbenchPage::todos, WorkbenchPage::quota}) {
+            snap.workbenchView.page = page;
+            snap.frameWidthDip = WorkbenchLayout::widthFor(page); snap.frameHeightDip = WorkbenchLayout::heightFor(page);
+            snap.workbenchPanel.width = snap.frameWidthDip; snap.workbenchPanel.height = snap.frameHeightDip;
+            snap.workbenchPreviousPage = page;
+            tree = buildSemanticTree(snap);
+            std::unordered_set<std::wstring> ids;
+            std::unordered_set<int32_t> runtimeIds;
+            for (const auto& node : tree.nodes) { CHECK(ids.insert(node.automationId).second); CHECK(runtimeIds.insert(node.runtimeId).second); }
+            for (const auto& target : WorkbenchLayout::targets(workbench, snap.live.get(), snap.workbenchView)) {
+                auto id = L"dotisle.workbench." + std::to_wstring(static_cast<int>(target.action));
+                if (target.action == WorkbenchAction::quotaSelect && target.row >= 0) id += L"." + std::to_wstring(target.row);
+                else if (target.row >= 0) id += L".待办甲";
+                if (target.action >= WorkbenchAction::homePage && target.action <= WorkbenchAction::quotaPage &&
+                    target.box.top < WorkbenchLayout::bodyHeightFor(page)) id += L".content";
+                const auto* node = tree.findByAutomationId(id);
+                CHECK(node != nullptr);
+                if (!node) continue;
+                CHECK_NEAR(node->bounds.left, 144. + (140. + target.box.left) * scale, .01);
+                CHECK_NEAR(node->bounds.top, -100. + (14. + target.box.top) * scale, .01);
+                CHECK_NEAR(node->bounds.width, target.box.width * scale, .01);
+                CHECK(tree.hitTestScreenPoint(node->bounds.left + node->bounds.width * .5, node->bounds.top + node->bounds.height * .5) == node);
+            }
+            unsigned pageCount = 0;
+            for (const auto& node : tree.nodes) if (node.actionKind == NodeActionKind::Workbench &&
+                node.actionIndex >= static_cast<int32_t>(WorkbenchAction::homePage) && node.actionIndex <= static_cast<int32_t>(WorkbenchAction::quotaPage) &&
+                !node.automationId.ends_with(L".content")) ++pageCount;
+            CHECK(pageCount == 6);
+        }
+        snap.workbenchView.page = WorkbenchPage::focus;
+        tree = buildSemanticTree(snap);
+        const auto timerId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::timer));
+        CHECK(tree.findByAutomationId(timerId)->actionRevision == 123.);
+        CHECK(tree.findByAutomationId(timerId)->name == L"暂停专注");
+        workbench.timerAction = L"next";
+        CHECK(buildSemanticTree(snap).findByAutomationId(timerId)->name == L"下一阶段");
+        snap.workbenchView.page = WorkbenchPage::quota;
+        const auto refreshId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::quotaRefresh));
+        const auto settingsId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::quotaSettings));
+        const auto select0Id = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::quotaSelect)) + L".0";
+        const auto select1Id = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::quotaSelect)) + L".1";
+        tree = buildSemanticTree(snap);
+        CHECK(tree.findByAutomationId(refreshId) != nullptr && tree.findByAutomationId(refreshId)->enabled);
+        CHECK(tree.findByAutomationId(settingsId) != nullptr && tree.findByAutomationId(settingsId)->enabled);
+        CHECK(tree.findByAutomationId(select0Id) != nullptr && tree.findByAutomationId(select0Id)->actionParam == L"claude");
+        CHECK(tree.findByAutomationId(select1Id) != nullptr && tree.findByAutomationId(select1Id)->actionParam == L"codex");
+        workbench.quotaPending = true;
+        CHECK(!buildSemanticTree(snap).findByAutomationId(refreshId)->enabled);
+        workbench.quotaPending = false;
+        workbench.todosEnabled = false;
+        snap.workbenchView.page = WorkbenchPage::todos;
+        tree = buildSemanticTree(snap);
+        for (const auto& node : tree.nodes) CHECK(node.actionIndex != static_cast<int32_t>(WorkbenchAction::complete));
+        snap.workbenchView.page = WorkbenchPage::home;
+        snap.workbenchActionMessage = L"音量操作失败";
+        CHECK(buildSemanticTree(snap).findByAutomationId(L"dotisle.workbench.action_status") != nullptr);
+        snap.workbenchView.page = WorkbenchPage::music; snap.workbenchPreviousPage = WorkbenchPage::home; snap.workbenchPageMix = .35f;
+        CHECK(buildSemanticTree(snap).findByAutomationId(L"dotisle.workbench.action_status") == nullptr);
+        const auto musicPageId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::musicPage));
+        const auto musicSlot = WorkbenchLayout::navigationSlot(1, snap.workbenchView.page, snap.workbenchPreviousPage, snap.workbenchPageMix);
+        CHECK_NEAR(buildSemanticTree(snap).findByAutomationId(musicPageId)->bounds.left, 144. + (140. + musicSlot.left) * scale, .01);
+        const auto movingTree = buildSemanticTree(snap);
+        const auto* movingPage = movingTree.findByAutomationId(musicPageId);
+        CHECK(movingTree.hitTestScreenPoint(movingPage->bounds.left + movingPage->bounds.width * .5,
+            movingPage->bounds.top + movingPage->bounds.height * .5) == movingPage);
+        workbench.todosEnabled = true;
+        snap.workbenchView.page = WorkbenchPage::home;
+        snap.frameWidthDip = WorkbenchLayout::widthFor(WorkbenchPage::home); snap.frameHeightDip = WorkbenchLayout::heightFor(WorkbenchPage::home);
+        snap.workbenchPanel.width = snap.frameWidthDip; snap.workbenchPanel.height = snap.frameHeightDip;
+        WorkbenchAudioRow audio; audio.id = L"master"; audio.name = L"系统音量"; audio.level = 35; audio.actionId = L"匿名绑定甲";
+        workbench.audioRows.push_back(audio);
+        tree = buildSemanticTree(snap);
+        const auto audioId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::audioLevel)) + L".master";
+        const auto* audioNode = tree.findByAutomationId(audioId);
+        CHECK(audioNode != nullptr);
+        if (audioNode) { CHECK(audioNode->actionParam == L"匿名绑定甲"); CHECK(audioNode->name == L"调整音量：系统音量"); CHECK(audioNode->rangeValue == 35.); }
+        workbench.audioRows[0].actionId = L"匿名绑定乙";
+        const auto deviceTree = buildSemanticTree(snap);
+        CHECK(deviceTree.findByAutomationId(audioId)->actionParam == L"匿名绑定乙");
+        workbench.timerId.clear();
+        const auto durationId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::duration));
+        CHECK(buildSemanticTree(snap).findByAutomationId(durationId)->rangeMax == 60.);
+        snap.workbenchView.rest = true;
+        CHECK(buildSemanticTree(snap).findByAutomationId(durationId)->rangeMax == 30.);
+        CHECK(WorkbenchLayout::minuteAt(snap.workbenchView, 1.f) == 15);
+        CHECK(WorkbenchLayout::minuteAt(snap.workbenchView, 0.f) == 1);
+        snap.workbenchView.restMinutes = 30;
+        CHECK(WorkbenchLayout::minuteAt(snap.workbenchView, 1.f) == 30);
+        snap.workbenchView.rest = false;
+        for (const auto& box : workbenchSurfaceBoxes(snap.workbenchPanel, WorkbenchPage::home)) {
+            CHECK(box.left >= snap.workbenchPanel.left && box.top >= snap.workbenchPanel.top);
+            CHECK(box.left + box.width <= snap.workbenchPanel.left + snap.workbenchPanel.width + .01f);
+            CHECK(box.top + box.height <= snap.workbenchPanel.top + snap.workbenchPanel.height + .01f);
+        }
+        const auto homeBoxes = workbenchSurfaceBoxes(snap.workbenchPanel, WorkbenchPage::home);
+        const auto body = homeBoxes.front(), dock = homeBoxes.back();
+        // 全部六页统一采用与非常驻展开卡片同款的 G2 连续曲率超椭圆轮廓：四角外尖透明放行，内侧与直边命中。
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + 2.f, body.top + 2.f));
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + body.width - 2.f, body.top + 2.f));
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + 2.f, body.top + body.height - 2.f));
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + body.width - 2.f, body.top + body.height - 2.f));
+        CHECK(workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + 12.f, body.top + 12.f));
+        CHECK(workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + body.width - 12.f, body.top + 12.f));
+        CHECK(workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + 5.f, body.top + body.height * .5f));
+        CHECK(workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + body.width - 5.f, body.top + body.height * .5f));
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, dock.left + .5f, dock.top + .5f));
+        CHECK(workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, dock.left + .5f, dock.top + dock.height * .5f));
+        CHECK(!workbenchSurfaceContains(snap.workbenchPanel, WorkbenchPage::home, body.left + body.width * .5f, body.top + body.height + 3.f));
+        for (const auto subPage : {WorkbenchPage::music, WorkbenchPage::calendar, WorkbenchPage::focus, WorkbenchPage::todos, WorkbenchPage::quota}) {
+            const Box subPanel{140.f, 14.f, WorkbenchLayout::widthFor(subPage), WorkbenchLayout::heightFor(subPage)};
+            const auto subBoxes = workbenchSurfaceBoxes(subPanel, subPage);
+            const auto sb = subBoxes.front(), sd = subBoxes.back();
+            CHECK(!workbenchSurfaceContains(subPanel, subPage, sb.left + 2.f, sb.top + 2.f));
+            CHECK(!workbenchSurfaceContains(subPanel, subPage, sb.left + sb.width - 2.f, sb.top + 2.f));
+            CHECK(!workbenchSurfaceContains(subPanel, subPage, sb.left + 2.f, sb.top + sb.height - 2.f));
+            CHECK(!workbenchSurfaceContains(subPanel, subPage, sb.left + sb.width - 2.f, sb.top + sb.height - 2.f));
+            CHECK(workbenchSurfaceContains(subPanel, subPage, sb.left + 12.f, sb.top + 12.f));
+            CHECK(workbenchSurfaceContains(subPanel, subPage, sb.left + 5.f, sb.top + sb.height * .5f));
+            CHECK(workbenchSurfaceContains(subPanel, subPage, sb.left + sb.width - 5.f, sb.top + sb.height * .5f));
+            CHECK(!workbenchSurfaceContains(subPanel, subPage, sb.left + sb.width * .5f, sb.top + sb.height + 3.f));
+            CHECK(workbenchSurfaceContains(subPanel, subPage, sd.left + sd.width * .5f, sd.top + sd.height * .5f));
+        }
+        for (unsigned row = 1; row < 6; ++row) {
+            TodoRow extra; extra.id = L"待办" + std::to_wstring(row); extra.title = L"任务" + std::to_wstring(row);
+            workbench.todos.push_back(extra);
+        }
+        snap.workbenchView.page = WorkbenchPage::todos; snap.workbenchView.todoOffset = 2;
+        snap.frameWidthDip = WorkbenchLayout::widthFor(WorkbenchPage::todos); snap.frameHeightDip = WorkbenchLayout::heightFor(WorkbenchPage::todos);
+        snap.workbenchPanel.width = snap.frameWidthDip; snap.workbenchPanel.height = snap.frameHeightDip;
+        tree = buildSemanticTree(snap);
+        const auto completeId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::complete));
+        CHECK(tree.findByAutomationId(completeId + L".待办甲") == nullptr);
+        const auto* offsetTodo = tree.findByAutomationId(completeId + L".待办2");
+        CHECK(offsetTodo != nullptr && offsetTodo->actionParam == L"待办2");
+        if (offsetTodo) CHECK_NEAR(offsetTodo->bounds.top, -100. + (14. + WorkbenchLayout::todoComplete(0).top) * scale, .01);
+        const auto visible = workbenchSurfaceBoxes(snap.workbenchPanel, snap.workbenchView.page);
+        const float gapX = snap.workbenchPanel.left + WorkbenchLayout::widthFor(snap.workbenchView.page) * .5f;
+        const float gapY = snap.workbenchPanel.top + WorkbenchLayout::bodyHeightFor(snap.workbenchView.page) + 3.f;
+        CHECK(!std::ranges::any_of(visible, [&](const auto& box) { return box.contains(gapX, gapY); }));
+        snap.workbenchOpen = false; snap.tier = 0; snap.frameHeightDip = 42.f;
+        snap.workbenchEntry = WorkbenchLayout::entry({140.f, 14.f, 34.f, 42.f}, false);
+        tree = buildSemanticTree(snap);
+        CHECK(tree.nodes.front().actionKind == NodeActionKind::Workbench);
+        CHECK(tree.nodes.front().actionIndex == static_cast<int32_t>(WorkbenchAction::open));
+        card->workbench.reset();
+        tree = buildSemanticTree(snap);
+        for (const auto& node : tree.nodes) CHECK(node.actionKind != NodeActionKind::Workbench);
+    }
+}
+
 int main() {
+    testWorkbenchRequestIsolationAndGeometry();
     testIslandTargetsAreSeparateAndInsideMargins();
     testEmptyAndHiddenStates();
     testCollapsedAndSatelliteStates();

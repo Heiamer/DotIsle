@@ -26,6 +26,7 @@ CONTROLTYPEID toUiaControlType(ControlType type) noexcept {
     case ControlType::Window: return UIA_WindowControlTypeId;
     case ControlType::Dialog: return UIA_WindowControlTypeId;
     case ControlType::Document: return UIA_DocumentControlTypeId;
+    case ControlType::Edit: return UIA_EditControlTypeId;
     }
     return UIA_CustomControlTypeId;
 }
@@ -91,7 +92,8 @@ struct IslandUiaHost::SharedState {
 class IslandUiaNodeProvider final
     : public IRawElementProviderSimple,
       public IRawElementProviderFragment,
-      public IInvokeProvider {
+      public IInvokeProvider,
+      public IRangeValueProvider {
 public:
     IslandUiaNodeProvider(std::shared_ptr<IslandUiaHost::SharedState> state, std::wstring automationId)
         : state_(std::move(state)), automationId_(std::move(automationId)) {}
@@ -107,6 +109,8 @@ public:
             *ppv = static_cast<IRawElementProviderFragment*>(this);
         } else if (IsEqualIID(riid, __uuidof(IInvokeProvider))) {
             *ppv = static_cast<IInvokeProvider*>(this);
+        } else if (IsEqualIID(riid, __uuidof(IRangeValueProvider))) {
+            *ppv = static_cast<IRangeValueProvider*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -140,6 +144,9 @@ public:
         if (!tryCopyNode(node)) return UIA_E_ELEMENTNOTAVAILABLE;
         if (patternId == UIA_InvokePatternId && node.invokable) {
             *pRetVal = static_cast<IInvokeProvider*>(this);
+            AddRef();
+        } else if (patternId == UIA_RangeValuePatternId && node.controlType == ControlType::Slider) {
+            *pRetVal = static_cast<IRangeValueProvider*>(this);
             AddRef();
         }
         return S_OK;
@@ -188,6 +195,12 @@ public:
         case UIA_IsInvokePatternAvailablePropertyId:
             setVariantBool(pRetVal, node.invokable);
             return S_OK;
+        case UIA_IsRangeValuePatternAvailablePropertyId:
+            setVariantBool(pRetVal, node.controlType == ControlType::Slider);
+            return S_OK;
+        case UIA_RangeValueValuePropertyId: pRetVal->vt = VT_R8; pRetVal->dblVal = node.rangeValue; return S_OK;
+        case UIA_RangeValueMinimumPropertyId: pRetVal->vt = VT_R8; pRetVal->dblVal = node.rangeMin; return S_OK;
+        case UIA_RangeValueMaximumPropertyId: pRetVal->vt = VT_R8; pRetVal->dblVal = node.rangeMax; return S_OK;
         default:
             return S_OK;
         }
@@ -272,6 +285,33 @@ public:
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override;
 
     // IInvokeProvider
+    HRESULT STDMETHODCALLTYPE SetValue(double value) override {
+        if (!std::isfinite(value)) return E_INVALIDARG;
+        std::function<void(const SemanticNode&)> directInvoke;
+        SemanticNode targetNode;
+        {
+            std::scoped_lock lock(state_->mutex);
+            if (state_->disconnected) return UIA_E_ELEMENTNOTAVAILABLE;
+            const auto* node = state_->tree.findByAutomationId(automationId_);
+            if (!node) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!node->enabled || node->controlType != ControlType::Slider) return UIA_E_ELEMENTNOTENABLED;
+            if (value < node->rangeMin || value > node->rangeMax) return E_INVALIDARG;
+            targetNode = *node; targetNode.rangeValue = value; targetNode.rangeValueAction = true;
+            if (GetCurrentThreadId() == state_->uiThreadId && state_->callbacks.onInvoke) directInvoke = state_->callbacks.onInvoke;
+            else { PendingUiaAction action; action.node = targetNode; state_->enqueueActionLocked(std::move(action)); }
+        }
+        if (directInvoke) directInvoke(targetNode);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Value(double* value) override { return rangeProperty(value, 0); }
+    HRESULT STDMETHODCALLTYPE get_Minimum(double* value) override { return rangeProperty(value, 1); }
+    HRESULT STDMETHODCALLTYPE get_Maximum(double* value) override { return rangeProperty(value, 2); }
+    HRESULT STDMETHODCALLTYPE get_SmallChange(double* value) override { if (!value) return E_POINTER; *value = 1.; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_LargeChange(double* value) override { if (!value) return E_POINTER; *value = 5.; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* value) override {
+        if (!value) return E_POINTER; SemanticNode node; if (!tryCopyNode(node)) return UIA_E_ELEMENTNOTAVAILABLE; *value = !node.enabled; return S_OK;
+    }
+
     HRESULT STDMETHODCALLTYPE Invoke() override {
         std::function<void(const SemanticNode&)> directInvoke;
         SemanticNode targetNode{};
@@ -298,6 +338,10 @@ public:
     }
 
 private:
+    HRESULT rangeProperty(double* value, int property) const {
+        if (!value) return E_POINTER; SemanticNode node; if (!tryCopyNode(node)) return UIA_E_ELEMENTNOTAVAILABLE;
+        *value = property == 0 ? node.rangeValue : property == 1 ? node.rangeMin : node.rangeMax; return S_OK;
+    }
     ~IslandUiaNodeProvider() = default;
 
     bool tryCopyNode(SemanticNode& outNode, bool* outHasFocus = nullptr) const noexcept {

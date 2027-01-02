@@ -48,6 +48,7 @@ enum class ControlType : uint8_t {
     Window = 6,
     Dialog = 7,
     Document = 8,
+    Edit = 9,
 };
 
 enum class LiveSetting : uint8_t {
@@ -79,6 +80,7 @@ enum class NodeActionKind : uint8_t {
     CancelConsent = 19,
     DismissSurface = 20,
     OpenContextMenu = 21,
+    Workbench = 22,
 };
 
 struct SemanticNode {
@@ -97,6 +99,8 @@ struct SemanticNode {
     Control control = Control::none;
     int32_t actionIndex = -1;
     std::wstring actionParam;
+    double actionRevision = 0.0;
+    bool rangeValueAction = false;
     bool enabled = true;
     bool offscreen = false;
     bool focusable = true;
@@ -181,6 +185,14 @@ struct IslandAccessibilitySnapshot {
     float shelfScrollX = 0.f;
     bool inlineStrip = false;
     std::vector<persistent::StripTile> stripTiles;
+    bool workbenchOpen = false, workbenchPinned = false, workbenchPending = false;
+    std::wstring workbenchDraft, workbenchMessage;
+    std::wstring workbenchActionMessage;
+    bool workbenchPreviewed = false;
+    Box workbenchEntry{}, workbenchPanel{};
+    WorkbenchView workbenchView{};
+    WorkbenchPage workbenchPreviousPage = WorkbenchPage::home;
+    float workbenchPageMix = 1.f;
     float canvasWidthDip = kDefaultCanvasWidthDip;
     float topOffsetDip = kDefaultTopOffsetDip;
     float frameWidthDip = 250.f;
@@ -656,6 +668,212 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
 
 }  // namespace detail
 
+inline std::vector<Box> workbenchSurfaceBoxes(Box panel, WorkbenchPage page = WorkbenchPage::home) {
+    const auto fit = WorkbenchLayout::fit(panel.width, panel.height, page);
+    std::vector<Box> result;
+    for (const auto& box : {Box{0.f, 0.f, WorkbenchLayout::widthFor(page), WorkbenchLayout::bodyHeightFor(page)},
+            WorkbenchLayout::dock(page)}) {
+        result.push_back({panel.left + fit.left + box.left * fit.scale, panel.top + fit.top + box.top * fit.scale,
+            box.width * fit.scale, box.height * fit.scale});
+    }
+    return result;
+}
+
+struct WorkbenchContourPoint { float x = 0.f, y = 0.f; };
+using WorkbenchContour = std::vector<WorkbenchContourPoint>;
+
+// 与非常驻灵动岛展开卡片一致的 G2 连续曲率超椭圆轮廓 + 底部胶囊导航条。
+inline std::vector<WorkbenchContour> workbenchSurfaceContours(Box panel, WorkbenchPage page) {
+    const auto fit = WorkbenchLayout::fit(panel.width, panel.height, page);
+    const auto boxes = workbenchSurfaceBoxes(panel, page);
+    std::vector<WorkbenchContour> contours;
+    if (boxes.size() != 2) return contours;
+    const auto appendCurve = [](WorkbenchContour& points, WorkbenchContourPoint a, WorkbenchContourPoint b,
+                                WorkbenchContourPoint c, WorkbenchContourPoint d) {
+        for (int index = 1; index <= 24; ++index) {
+            const float t = static_cast<float>(index) / 24.f, u = 1.f - t;
+            points.push_back({u*u*u*a.x + 3.f*u*u*t*b.x + 3.f*u*t*t*c.x + t*t*t*d.x,
+                              u*u*u*a.y + 3.f*u*u*t*b.y + 3.f*u*t*t*c.y + t*t*t*d.y});
+        }
+    };
+    const auto b = boxes.front();
+    const float w = std::max(1.f, b.width), h = std::max(1.f, b.height);
+    const float r = std::clamp(WorkbenchLayout::bodyRadius * fit.scale, 0.f, std::min(w, h) * .5f);
+    // 与 renderer.cpp createSquircleGeometry 保持一致的 1.28x 延伸与 0.36 三次贝塞尔控制点
+    const float extX = std::min(w * .5f, r * 1.28f);
+    const float extY = std::min(h * .5f, r * 1.28f);
+    const float cX = extX * .36f, cY = extY * .36f;
+    const float left = b.left, right = b.left + b.width, upperEdge = b.top, bottom = b.top + b.height;
+    WorkbenchContour contour{{left + extX, upperEdge}, {right - extX, upperEdge}};
+    appendCurve(contour, {right - extX, upperEdge}, {right - cX, upperEdge}, {right, upperEdge + cY}, {right, upperEdge + extY});
+    contour.push_back({right, bottom - extY});
+    appendCurve(contour, {right, bottom - extY}, {right, bottom - cY}, {right - cX, bottom}, {right - extX, bottom});
+    contour.push_back({left + extX, bottom});
+    appendCurve(contour, {left + extX, bottom}, {left + cX, bottom}, {left, bottom - cY}, {left, bottom - extY});
+    contour.push_back({left, upperEdge + extY});
+    appendCurve(contour, {left, upperEdge + extY}, {left, upperEdge + cY}, {left + cX, upperEdge}, {left + extX, upperEdge});
+    contours.push_back(std::move(contour));
+    const auto dock = boxes.back();
+    const float radius = dock.height * .5f;
+    WorkbenchContour pill;
+    for (int side = 0; side < 2; ++side) {
+        const float cx = side == 0 ? dock.left + dock.width - radius : dock.left + radius;
+        const float cy = dock.top + radius;
+        for (int index = 0; index <= 32; ++index) {
+            const float angle = (side == 0 ? -.5f : .5f) * 3.14159265358979323846f +
+                static_cast<float>(index) * 3.14159265358979323846f / 32.f;
+            pill.push_back({cx + radius * std::cos(angle), cy + radius * std::sin(angle)});
+        }
+    }
+    contours.push_back(std::move(pill));
+    return contours;
+}
+
+inline bool workbenchContourContains(const WorkbenchContour& contour, float x, float y) noexcept {
+    bool inside = false;
+    if (contour.size() < 3) return false;
+    for (std::size_t i = 0, j = contour.size() - 1; i < contour.size(); j = i++) {
+        const auto a = contour[j], b = contour[i];
+        const float cross = (x-a.x)*(b.y-a.y) - (y-a.y)*(b.x-a.x);
+        if (std::abs(cross) <= .001f && x >= std::min(a.x,b.x) && x <= std::max(a.x,b.x) &&
+            y >= std::min(a.y,b.y) && y <= std::max(a.y,b.y)) return true;
+        if ((a.y > y) != (b.y > y) && x < (b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x) inside = !inside;
+    }
+    return inside;
+}
+
+inline bool workbenchSurfaceContains(Box panel, WorkbenchPage page, float x, float y) {
+    const auto contours = workbenchSurfaceContours(panel, page);
+    return std::ranges::any_of(contours, [&](const auto& contour) { return workbenchContourContains(contour, x, y); });
+}
+
+inline float semanticSeekProgress(float current, const SemanticNode& node) noexcept {
+    return node.rangeValueAction ? static_cast<float>(std::clamp(node.rangeValue / 100., 0., 1.)) : std::clamp(current + .05f, 0.f, 1.f);
+}
+
+inline std::wstring workbenchActionName(WorkbenchAction action, const IslandAccessibilitySnapshot& snap) {
+    switch (action) {
+    case WorkbenchAction::open: return L"打开工作台";
+    case WorkbenchAction::close: return L"收起工作台";
+    case WorkbenchAction::pin: return snap.workbenchPinned ? L"解除本次固定" : L"固定本次工作台";
+    case WorkbenchAction::focus: case WorkbenchAction::focusTodo: return L"开始专注";
+    case WorkbenchAction::timer:
+        if (snap.activity->workbench->timerAction == L"next") return L"下一阶段";
+        if (snap.activity->workbench->timerAction == L"restart") return L"重新开始专注";
+        return snap.activity->workbench->timerRunning ? L"暂停专注" : L"继续专注";
+    case WorkbenchAction::complete: return L"完成待办";
+    case WorkbenchAction::snooze: return L"延后十分钟";
+    case WorkbenchAction::meeting: return L"加入会议";
+    case WorkbenchAction::previous: return L"上一首";
+    case WorkbenchAction::play: return snap.playing ? L"暂停播放" : L"播放";
+    case WorkbenchAction::next: return L"下一首";
+    case WorkbenchAction::seek: return L"播放进度";
+    case WorkbenchAction::edit: return L"工作台速记";
+    case WorkbenchAction::add: return L"添加普通待办";
+    case WorkbenchAction::save: return snap.workbenchPreviewed ? L"确认保存提醒" : L"预览提醒";
+    case WorkbenchAction::homePage: return L"首页";
+    case WorkbenchAction::musicPage: return L"音乐";
+    case WorkbenchAction::calendarPage: return L"日程";
+    case WorkbenchAction::focusPage: return L"专注";
+    case WorkbenchAction::todosPage: return L"待办";
+    case WorkbenchAction::quotaPage: return L"AI 额度";
+    case WorkbenchAction::previousTodos: return L"上一项待办";
+    case WorkbenchAction::nextTodos: return L"下一项待办";
+    case WorkbenchAction::shuffle: return L"随机播放";
+    case WorkbenchAction::volume: return snap.muted ? L"取消静音" : L"静音";
+    case WorkbenchAction::focusMode: return L"专注模式";
+    case WorkbenchAction::restMode: return L"休息模式";
+    case WorkbenchAction::duration: return L"设置分钟数";
+    case WorkbenchAction::audioLevel: return L"调整音量";
+    case WorkbenchAction::newTodo: return L"新建待办";
+    case WorkbenchAction::quotaRefresh: return L"刷新 AI 额度";
+    case WorkbenchAction::quotaSettings: return L"打开控制中心";
+    case WorkbenchAction::quotaSelect: return L"切换 AI 额度来源";
+    default: return {};
+    }
+}
+
+inline void appendWorkbenchNodes(SemanticTree& tree, const IslandAccessibilitySnapshot& snap) {
+    if (!snap.visible || !snap.activity || !snap.activity->workbench) return;
+    const auto& workbench = *snap.activity->workbench;
+    auto append = [&](WorkbenchTarget target, Box box) {
+        SemanticNode node;
+        node.automationId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(target.action));
+        if (target.action >= WorkbenchAction::homePage && target.action <= WorkbenchAction::quotaPage &&
+            target.box.top < WorkbenchLayout::bodyHeightFor(snap.workbenchView.page)) node.automationId += L".content";
+        node.name = workbenchActionName(target.action, snap);
+        node.actionKind = NodeActionKind::Workbench;
+        node.actionIndex = static_cast<int32_t>(target.action);
+        if (target.action == WorkbenchAction::quotaSelect && target.row >= 0 && static_cast<std::size_t>(target.row) < workbench.quotaRows.size()) {
+            const auto& qr = workbench.quotaRows[static_cast<std::size_t>(target.row)];
+            node.actionParam = qr.provider.empty() ? std::to_wstring(target.row) : qr.provider;
+            node.automationId += L"." + std::to_wstring(target.row);
+            node.name += L"：" + (qr.name.empty() ? qr.provider : qr.name);
+        } else if (target.action == WorkbenchAction::audioLevel && target.row >= 0 && static_cast<std::size_t>(target.row) < workbench.audioRows.size()) {
+            const auto& audio = workbench.audioRows[static_cast<std::size_t>(target.row)];
+            node.actionParam = audio.actionId;
+            node.automationId += L"." + audio.id;
+            node.name += L"：" + audio.name;
+            node.controlType = ControlType::Slider;
+            node.rangeValue = audio.level;
+        } else if (target.row >= 0 && static_cast<std::size_t>(target.row) < workbench.todos.size()) {
+            node.actionParam = workbench.todos[static_cast<std::size_t>(target.row)].id;
+            node.name += L"：" + workbench.todos[static_cast<std::size_t>(target.row)].title;
+            node.automationId += L"." + node.actionParam;
+        } else if (target.action == WorkbenchAction::timer) {
+            node.actionParam = workbench.timerId;
+            node.actionRevision = workbench.timerRevision;
+        } else if (target.action == WorkbenchAction::meeting) node.actionParam = workbench.meetingId;
+        node.bounds = detail::toScreenRectFromCanvas(snap, box.left, box.top, box.width, box.height);
+        if (target.action == WorkbenchAction::edit) {
+            node.controlType = ControlType::Edit;
+            node.valueText = snap.workbenchDraft;
+            node.helpText = L"回车预览，再次回车保存；输入法先处理回车和 Esc";
+        } else if (target.action == WorkbenchAction::seek) {
+            node.controlType = ControlType::Slider;
+            node.rangeValue = std::clamp(static_cast<double>(snap.progress), 0.0, 1.0) * 100.0;
+        } else if (target.action == WorkbenchAction::duration) {
+            node.controlType = ControlType::Slider;
+            node.rangeMin = 1.; node.rangeMax = snap.workbenchView.rest ? 30. : 60.;
+            node.rangeValue = snap.workbenchView.rest ? snap.workbenchView.restMinutes : snap.workbenchView.focusMinutes;
+        }
+        const bool pageAction = target.action >= WorkbenchAction::homePage && target.action <= WorkbenchAction::quotaPage;
+        node.enabled = target.action == WorkbenchAction::open || target.action == WorkbenchAction::close ||
+            target.action == WorkbenchAction::pin || pageAction || !snap.workbenchPending;
+        if (pageAction) node.valueText = static_cast<int>(target.action) - static_cast<int>(WorkbenchAction::homePage) ==
+            static_cast<int>(snap.workbenchView.page) ? L"当前页" : L"切换页面";
+        if (target.action == WorkbenchAction::quotaRefresh) node.enabled = node.enabled && !workbench.quotaPending;
+        if (target.action == WorkbenchAction::shuffle) node.enabled = node.enabled && snap.live && snap.live->canChangeShuffle;
+        if (target.action == WorkbenchAction::audioLevel) node.enabled = node.enabled && !node.actionParam.empty();
+        if (target.action == WorkbenchAction::focusMode || target.action == WorkbenchAction::restMode || target.action == WorkbenchAction::duration)
+            node.enabled = node.enabled && workbench.timerId.empty();
+        if (target.action == WorkbenchAction::add || target.action == WorkbenchAction::save)
+            node.enabled = node.enabled && workbench.todosEnabled && snap.workbenchDraft.find_first_not_of(L" \t\r\n　") != std::wstring::npos;
+        detail::appendNode(tree, std::move(node));
+    };
+    if (snap.workbenchEntry.width > 0.f && snap.workbenchEntry.height > 0.f)
+        append({WorkbenchAction::open, -1, {}}, snap.workbenchEntry);
+    if (!snap.workbenchOpen || snap.workbenchPanel.width <= 0.f || snap.workbenchPanel.height <= 0.f) return;
+    const auto fit = WorkbenchLayout::fit(snap.workbenchPanel.width, snap.workbenchPanel.height, snap.workbenchView.page);
+    for (auto target : WorkbenchLayout::targets(workbench, snap.live.get(), snap.workbenchView)) {
+        const bool pageAction = target.action >= WorkbenchAction::homePage && target.action <= WorkbenchAction::quotaPage;
+        const bool navigation = pageAction && target.box.top >= WorkbenchLayout::bodyHeightFor(snap.workbenchView.page);
+        if (navigation) target.box = WorkbenchLayout::navigationSlot(static_cast<unsigned>(static_cast<int>(target.action) -
+            static_cast<int>(WorkbenchAction::homePage)), snap.workbenchView.page, snap.workbenchPreviousPage, snap.workbenchPageMix);
+        const auto& b = target.box;
+        append(target, {snap.workbenchPanel.left + fit.left + b.left * fit.scale,
+                        snap.workbenchPanel.top + fit.top + b.top * fit.scale,
+                        b.width * fit.scale, b.height * fit.scale});
+    }
+    if (snap.workbenchView.page == WorkbenchPage::home && !snap.workbenchActionMessage.empty()) {
+        SemanticNode status; status.automationId = L"dotisle.workbench.action_status"; status.name = snap.workbenchActionMessage;
+        status.controlType = ControlType::Text; status.focusable = status.invokable = false; status.liveSetting = LiveSetting::Polite;
+        const float width = WorkbenchLayout::widthFor(snap.workbenchView.page), height = WorkbenchLayout::bodyHeightFor(snap.workbenchView.page);
+        status.bounds = detail::toScreenRectFromCanvas(snap, snap.workbenchPanel.left + fit.left, snap.workbenchPanel.top + fit.top, width * fit.scale, height * fit.scale);
+        detail::appendNode(tree, std::move(status));
+    }
+}
+
 inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
     SemanticTree tree;
 
@@ -692,6 +910,13 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
     tree.root.name = summary == L"点屿灵动岛" ? summary : (L"点屿灵动岛 - " + summary);
     tree.root.liveSetting = (card.card == Card::notice || ActivityLayout::isCompactAiApproval(card))
         ? LiveSetting::Assertive : LiveSetting::Polite;
+
+    if (snap.workbenchOpen && card.workbench) {
+        tree.root.name = L"点屿工作台";
+        appendWorkbenchNodes(tree, snap);
+        return tree;
+    }
+    if (!snap.hiddenStrip && !snap.hiddenMini) appendWorkbenchNodes(tree, snap);
 
     // 1. 隐藏微条或隐藏迷你条状态：暴露“展开灵动岛”按钮，保障 24×24 DIP 最小无障碍命中热区
     if (snap.hiddenStrip || snap.hiddenMini) {

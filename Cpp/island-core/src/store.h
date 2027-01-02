@@ -96,10 +96,12 @@ struct Focus {
     void changeTemplate(View command,const Object& value,const Object& response);
 };
 struct Tasks {
-    struct Draft { Text token; Object fields; ULONGLONG expiry; };
+    struct Draft { Text token; Object fields; ULONGLONG expiry; bool workbench = false; };
+    struct Commit { Text request, id; bool workbench = false; };
     std::deque<Draft> drafts;
-    std::deque<std::pair<Text,Text>> commits;
-    void quick(View command,const Object& value,const Object& response);
+    std::deque<Commit> commits;
+    void quick(View command,const Object& value,const Object& response,bool workbench = false);
+    void clearWorkbenchQuick();
     Document todos;
     Text today, now;
     mutable Array cachedList{nullptr};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -441,6 +442,51 @@ inline std::vector<std::wstring> computeStaleMonitorIds(
     }
     return stale;
 }
+
+// 非常驻音乐窗口的显隐只改变整层透明度。中途反向时从上一帧接续，
+// 只有已显示的音乐才允许延迟隐藏，避免把上一条通知或空白首帧留在桌面。
+class MusicVisibility {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    bool update(Time now, bool show, bool animate) noexcept {
+        const float previous = opacity_;
+        const float target = show ? 1.f : 0.f;
+        if (!animate || (!show && !music_)) {
+            opacity_ = target;
+            from_ = target;
+        } else if (show != showing_) {
+            from_ = opacity_;
+            start_ = now;
+        }
+        showing_ = show;
+        music_ = animate;
+        if (opacity_ == target) return previous != opacity_;
+
+        const float elapsedMs = std::chrono::duration<float, std::milli>(now - start_).count();
+        const float durationMs = show ? 180.f : 150.f;
+        const float remaining = 1.f - std::clamp(elapsedMs / durationMs, 0.f, 1.f);
+        opacity_ = std::lerp(target, from_, remaining * remaining * remaining);
+        return previous != opacity_;
+    }
+
+    // 初始化显卡和字体的耗时不计入入场时长。
+    void onFirstPresent(Time now) noexcept {
+        if (showing_ && opacity_ == 0.f) start_ = now;
+    }
+
+    float opacity() const noexcept { return opacity_; }
+    bool moving() const noexcept { return opacity_ != (showing_ ? 1.f : 0.f); }
+    bool leaving() const noexcept { return !showing_ && opacity_ > 0.f; }
+    bool acceptsInput() const noexcept { return showing_ && opacity_ > 0.f; }
+
+private:
+    Time start_{};
+    float from_ = 0.f;
+    float opacity_ = 0.f;
+    bool showing_ = false;
+    bool music_ = false;
+};
 
 // 副屏宿主首帧呈现门控：
 // 严格禁止在首帧 renderer.draw() 成功前显示空弹窗，消除启动、恢复与 DPI 重建时的空白闪烁。

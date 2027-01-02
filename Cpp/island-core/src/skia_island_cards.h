@@ -22,6 +22,9 @@ struct LyricPass {
     float center = 0.f;
 };
 
+uint64_t hashWorkbench(const Frame& frame, float dpiScale) noexcept;
+bool renderWorkbench(const Frame& frame, float dpiScale, RenderedLayer& out);
+
 /// 计算当前双栏音乐展开卡的内容签名（用于 60/120fps 帧间零拷贝复用）
 uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, const LyricPass& lyrics) noexcept;
 

@@ -1,5 +1,6 @@
 #include "netease_native.h"
 #include "handles.h"
+#include "netease_mem_sig.h"
 #include "pe_and_int_guard.h"
 #include <tlhelp32.h>
 #include <algorithm>
@@ -1286,11 +1287,30 @@ struct Reader {
     uint64_t base = 0;
     Image image;
     Layout layout;
+    std::optional<netease_sig::X64SignatureLayout> sigLayout;
     std::optional<uint64_t> object;
     std::optional<std::pair<size_t, size_t>> link;
     std::optional<size_t> idField;
     std::string lastSongId;
     std::chrono::steady_clock::time_point lastSongSince{};
+
+    static std::optional<netease_sig::X64SignatureLayout> tryDiscoverX64Signature(const Image& img) {
+        if (img.bits != 64u) return std::nullopt;
+        const size_t headerLen = std::min<size_t>(img.file.size(), 4096u);
+        auto textRange = netease_sig::locateTextSection(
+            std::span<const uint8_t>(img.file.data(), headerLen), img.size);
+        if (!textRange) return std::nullopt;
+        for (const auto& s : img.sections) {
+            if (s.rva != textRange->start) continue;
+            if (s.raw >= img.file.size()) return std::nullopt;
+            const size_t avail = std::min<size_t>(std::min<size_t>(s.rawSize, textRange->length),
+                                                  img.file.size() - s.raw);
+            return netease_sig::locateX64SignatureLayout(
+                std::span<const uint8_t>(img.file.data() + s.raw, avail),
+                textRange->start, img.size);
+        }
+        return std::nullopt;
+    }
 
     static std::optional<Reader> connect(const NeteaseTarget& t, std::string* err) {
         auto mod = findCloudMusicDll(t);
@@ -1314,14 +1334,19 @@ struct Reader {
         if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz)) return std::nullopt;
         if (ts != img->timestamp || sz != img->size) { if (err) *err = "loaded DLL header mismatch"; return std::nullopt; }
         auto lay = img->discover(err);
-        if (!lay) return std::nullopt;
+        std::optional<netease_sig::X64SignatureLayout> sig;
+        if (!lay) {
+            sig = tryDiscoverX64Signature(*img);
+            if (!sig) return std::nullopt;
+        }
 
         Reader r;
         r.target = t;
         r.process = std::move(proc);
         r.base = mod->base;
         r.image = std::move(*img);
-        r.layout = std::move(*lay);
+        if (lay) r.layout = std::move(*lay);
+        r.sigLayout = sig;
         return r;
     }
 
@@ -1403,8 +1428,62 @@ struct Reader {
         return Identity{infoPtr, *id, std::move(*field), std::move(*hdr)};
     }
 
+    std::optional<NeteaseNativeSample> sampleSignature(std::string* err) {
+        if (!sigLayout) return std::nullopt;
+        const uint64_t playerAddr = base + sigLayout->playerRva;
+        const uint64_t posAddr = base + sigLayout->positionRva;
+        auto before = process.read(playerAddr, netease_sig::kPlayerStructBytes);
+        if (!before) return std::nullopt;
+        uint64_t info1 = 0, info2 = 0;
+        uint32_t st1 = 0, st2 = 0;
+        double dur1 = 0.0, dur2 = 0.0, pos = 0.0;
+        if (!readU64(*before, netease_sig::kInfoPtrOffset, info1) ||
+            !readU32(*before, netease_sig::kStatusOffset, st1) ||
+            !readF64(*before, netease_sig::kDurationOffset, dur1)) return std::nullopt;
+        if (!userPointer(info1, 0x30u) || (st1 != 1u && st1 != 2u)) return std::nullopt;
+        auto idBuf1 = process.read(info1 + netease_sig::kSongIdOffset, 32u);
+        if (!idBuf1) return std::nullopt;
+        auto id1 = parsePlayId(*idBuf1, 8u, process);
+        if (!id1) return std::nullopt;
+        auto posBytes = process.read(posAddr, 8u);
+        if (!posBytes || !readF64(*posBytes, 0u, pos)) return std::nullopt;
+        auto after = process.read(playerAddr, netease_sig::kPlayerStructBytes);
+        if (!after) return std::nullopt;
+        if (!readU64(*after, netease_sig::kInfoPtrOffset, info2) ||
+            !readU32(*after, netease_sig::kStatusOffset, st2) ||
+            !readF64(*after, netease_sig::kDurationOffset, dur2)) return std::nullopt;
+        if (info1 != info2 || st1 != st2 || std::bit_cast<uint64_t>(dur1) != std::bit_cast<uint64_t>(dur2)) {
+            if (err) *err = "inconsistent signature double read";
+            return std::nullopt;
+        }
+        if (!std::isfinite(pos) || !std::isfinite(dur2) || dur2 <= 0.0 || dur2 > 86400.0 || pos < 0.0 || pos > dur2 + 2.0) {
+            if (err) *err = "invalid position or duration";
+            return std::nullopt;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (lastSongId != *id1) {
+            lastSongId = *id1;
+            lastSongSince = now;
+            if (err) *err = "song switching settle";
+            return std::nullopt;
+        }
+        if (now - lastSongSince < std::chrono::milliseconds(160)) {
+            if (err) *err = "song settling";
+            return std::nullopt;
+        }
+        NeteaseNativeSample s;
+        s.songId.assign(id1->begin(), id1->end());
+        s.position = std::clamp(pos, 0.0, dur2);
+        s.duration = dur2;
+        s.playing = (st2 == 1u);
+        s.controlReady = true;
+        s.capturedMs = GetTickCount64();
+        return s;
+    }
+
     std::optional<NeteaseNativeSample> sample(std::string* err) {
         if (!process.alive()) { if (err) *err = "process exited"; return std::nullopt; }
+        if (sigLayout) return sampleSignature(err);
         if (!object) {
             object = locate();
             if (!object) { if (err) *err = "AudioPlayer instance not found"; return std::nullopt; }
@@ -1428,7 +1507,7 @@ struct Reader {
             if (err) *err = "inconsistent double read";
             return std::nullopt;
         }
-        if (!std::isfinite(pos) || !std::isfinite(dur2) || dur2 <= 0.0 || dur2 > 86400.0 || pos < 0.0 || pos > dur2) {
+        if (!std::isfinite(pos) || !std::isfinite(dur2) || dur2 <= 0.0 || dur2 > 86400.0 || pos < 0.0 || pos > dur2 + 2.0) {
             if (err) *err = "invalid position or duration";
             return std::nullopt;
         }
@@ -1449,7 +1528,7 @@ struct Reader {
         }
         NeteaseNativeSample s;
         s.songId.assign(id2->id.begin(), id2->id.end());
-        s.position = pos;
+        s.position = std::clamp(pos, 0.0, dur2);
         s.duration = dur2;
         s.playing = (st2 == 1);
         s.controlReady = true;
@@ -1507,7 +1586,17 @@ bool NeteaseNative::inspectImage(const std::filesystem::path& dllPath, std::stri
     if (!img) { if (summaryOut) *summaryOut = "PE parse failed"; return false; }
     std::string err;
     auto lay = img->discover(&err);
-    if (!lay) { if (summaryOut) *summaryOut = err; return false; }
+    if (!lay) {
+        if (auto sig = Reader::tryDiscoverX64Signature(*img)) {
+            if (summaryOut) {
+                *summaryOut = "bits=64 mode=signature player=" + std::to_string(sig->playerRva) +
+                              " position=" + std::to_string(sig->positionRva);
+            }
+            return true;
+        }
+        if (summaryOut) *summaryOut = err;
+        return false;
+    }
     if (summaryOut) {
         *summaryOut = "bits=" + std::to_string(img->bits) +
                       " audio=" + std::to_string(lay->audio) +
