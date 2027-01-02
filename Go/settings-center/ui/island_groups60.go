@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"fmt"
-
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -108,9 +106,13 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	if !quick && group >= 0 && group < len(tabs) {
 		c := ui.Current()
 		reduced := t.reducedMotion || c.Preferences().ReduceMotion
-		thumbX := namedSpringValue("island-group-x", tabLefts[group], motionSettle, reduced)
-		thumb := ui.Box().Style(
-			style.Position(style.Absolute), style.Left(thumbX), style.Top(y+trayPad), style.Width(tabWidths[group]), style.Height(tabH-trayPad*2),
+		// 按轨道内相对偏移与宽度做弹簧过渡，避免切到动效页/窗口缩放/折叠侧栏时选块飞出胶囊轨
+		thumbW := namedSpringValue("island-group-w", tabWidths[group], motionSettle, reduced)
+		thumbW = clampF32(thumbW, 24, max(24, totalTabsW-trayPad*2))
+		relX := namedSpringValue("island-group-rel-x", tabLefts[group]-x, motionSettle, reduced)
+		relX = clampF32(relX, trayPad, max(trayPad, totalTabsW-trayPad-thumbW))
+		thumb := ui.Box().Key("island-group-thumb").Style(
+			style.Position(style.Absolute), style.Left(x+relX), style.Top(y+trayPad), style.Width(thumbW), style.Height(tabH-trayPad*2),
 			style.Radius(themes.RadiusControl60), style.Background(Col(t.controlSelected)),
 		).IgnoreInput(true)
 		if t.highContrast {
@@ -159,9 +161,9 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	case islandMotionStage60:
 		p := &a.Palette
 		y = a.musicStageView60(t, x, y, w) + gap
-		y = a.islandGlow60(p, x, y, w)
-		y, open := a.islandDetails60(t, x, y, w, "形变曲线与弹簧", "展开收起的时长、手感和圆角，默认值适合大多数人。")
+		y, open := a.islandDetails60(t, x, y, w, "边缘柔光与形变曲线", "计时/更新微光、音乐光晕方式，以及展开收起的弹簧手感。")
 		if open {
+			y = a.islandGlow60(p, x, y, w)
 			y = a.islandMotionCurve60(p, x, y, w)
 		}
 		return y
@@ -187,29 +189,15 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		}
 		return a.islandMultiMonitor60(t, x, a.islandInteractionBody60(&a.Palette, x, y, w), w)
 	}
-	a.musicCard60(t, x, y, w, 124)
-	return a.islandAppearanceGroup20(t, x, y+124+gap, w)
+	a.musicCardCompact60(t, x, y, w, 78)
+	return a.islandAppearanceGroup20(t, x, y+78+gap, w)
 }
 
-// islandModuleRoutingSummary60 explains what wins when several things want the island.
+// islandModuleRoutingSummary60 以单行轻量提示说明多事件抢占优先级，避免大块静态说教卡片占屏。
 func (a *App) islandModuleRoutingSummary60(t *tokens60, x, y, w float32) float32 {
-	rows := [...][2]string{
-		{"先显示突发事件", "验证码、设备连接和 Agent 审批会临时占用灵动岛"},
-		{"再回到常驻内容", "没有突发事件时显示音乐歌词或番茄钟"},
-		{"全屏时让开", "全屏游戏或视频时，按设置自动隐藏"},
-	}
-	const rowH = themes.RowHeight56
-	h := 46 + float32(len(rows))*rowH + 4
-	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "info", "同时有多件事时怎么显示", x, y, w) + 2
-	for i, row := range rows {
-		rowY := top + float32(i)*rowH
-		if i > 0 {
-			rule60(t, x+44, rowY, w-60)
-		}
-		centered60(fmt.Sprint(i+1), x+14, rowY+18, 22, 22, 12, t.blue, 600)
-		label60(row[0], x+44, rowY+10, 13.5, t.text, 500, w-60)
-		label60(row[1], x+44, rowY+31, 12, t.muted, 400, w-60)
-	}
+	const h float32 = 42
+	card60(t, x, y, w, h, themes.RadiusCard60)
+	icon60("info", x+themes.CardPad60, y+(h-15)/2, 15, t.blue).IgnoreInput(true)
+	label60("显示优先级：验证码与设备突发提醒优先上岛，随后回到音乐或专注，全屏时自动让开。", x+themes.CardPad60+24, y+(h-18)/2, 12.5, t.secondary, 400, w-themes.CardPad60*2-24).Style(style.Overflow(style.Clip))
 	return y + h
 }

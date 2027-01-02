@@ -33,7 +33,7 @@ func (a *App) todayDetails60(t *tokens60, x, y, w float32) float32 {
 		if col == 0 {
 			y += gap + rowH
 		}
-		a.renderOverviewCard(overviewRect{key: key, x: x + float32(col)*(half+gap), y: y - rowH, w: half, h: rowH})
+		a.pluginCard60(t, key, x+float32(col)*(half+gap), y-rowH, half, rowH)
 		Button60(t, "移出专注页 "+key, x+float32(col)*(half+gap)+half-62, y-rowH+8, 54, 30, "移出", "", ButtonKindText, true, func() {
 			a.layout.OverviewCards = slices.DeleteFunc(slices.Clone(a.layout.OverviewCards), func(item string) bool { return item == key })
 			a.saveCenterLayout60()

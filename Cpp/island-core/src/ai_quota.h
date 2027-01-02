@@ -42,6 +42,10 @@ public:
     /// 停止后台线程（仅在进程退出析构时调用）。
     void stop();
 
+    /// 接收通过本机 HTTP Hook（POST /quota）或外部聚合工具推送的多平台额度 JSON，
+    /// 解析后与原生采样结果去重合并（保留 15 分钟有效窗口），返回成功写入的来源数量。
+    size_t ingestBridgePayload(std::string_view rawJson, int64_t nowSec);
+
     /// 返回单调递增的快照版本号（每次 readings / pending 变更递增）。
     uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
 
@@ -94,6 +98,10 @@ private:
         bool claude = false;
         bool antigravity = false;
         bool cursor = false;
+        bool gemini = false;
+        bool copilot = false;
+        bool localBridge = false;
+        std::wstring localBridgeUrl;
         std::vector<ProfileJob> profiles;
         std::filesystem::path dataDir;
     };
@@ -109,6 +117,7 @@ private:
     mutable std::mutex mutex;
     std::condition_variable cv;
     std::vector<Reading> readings;
+    std::vector<Reading> pushedReadings;
     std::vector<HistoryPoint> history;
     PrimarySummary lastValidSummary{};
     bool lastConfigured = false;

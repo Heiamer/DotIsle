@@ -87,27 +87,6 @@ func TestAlbumFrostAndPastelCaptures(t *testing.T) {
 	f, _ := os.Create(path)
 	png.Encode(f, im)
 	f.Close()
-	for _, mode := range []string{"cards", "scroll"} {
-		a := newTestApp(t)
-		a.State["pendingPage"] = ""
-		a.State["title"], a.State["artist"] = "此刻，正在聆听", "专辑封面 · 隔离示例"
-		a.State["musicPreview"] = map[string]any{"coverPath": path, "lyricFrame": map[string]any{"currentLine": "把这一刻留给自己", "currentTranslation": "A moment, just for you."}}
-		a.overview.loaded = true
-		a.overview.config = prefs.DefaultOverview()
-		a.overview.config.View = mode
-		deckPos, deckTarget, deckSpringIdle = 0, 0, true
-		tt := ui.NewTester(a.View, 1200, 800)
-		tt.Frame()
-		if !tt.HasText("此刻，正在聆听") {
-			t.Fatal("music body hidden by material")
-		}
-		f, err := os.Create(filepath.Join(out, "album-"+mode+".png"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		png.Encode(f, tt.Image())
-		f.Close()
-	}
 	for _, pair := range []struct{ name, color string }{{"blue", "#9ABFE8"}, {"green", "#A9D8C2"}, {"pink", "#E4B4CD"}} {
 		a := newTestApp(t)
 		a.State["pendingPage"] = ""

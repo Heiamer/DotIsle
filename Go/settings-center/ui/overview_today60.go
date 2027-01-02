@@ -10,11 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// todoInput60 is the one-line field that adds a todo on Enter.
-func todoInput60(t *tokens60, x, y, w, h float32, label, hint string, draft *string, submit func()) {
-	todoInputKeyed60(t, x, y, w, h, "", label, hint, draft, nil, nil, submit)
-}
-
 func todoInputKeyed60(t *tokens60, x, y, w, h float32, key, label, hint string, draft *string, sigPtr **ui.Signal[string], focused *bool, submit func()) {
 	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60),
 		s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))

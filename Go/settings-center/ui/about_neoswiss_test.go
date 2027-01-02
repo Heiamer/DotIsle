@@ -42,12 +42,12 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 核心无障碍节点必须存在，且不可包含 GITEE 或 Kimi 选择框
+	// 核心无障碍节点必须存在，且不可包含 GITEE 或旧版点阵选择框
 	for _, label := range []string{
 		"关于点屿品牌卡片",
-		"DotIsle 点阵标识",
 		"更新checkUpdate",
 		"查看本版更新内容",
+		"打开意见与反馈",
 		"更新渠道正式版",
 		"更新渠道测试版",
 		"GITCODE",
@@ -104,8 +104,8 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 
 	narrow := ui.NewTester(func() { a.aboutBody(&a.Palette, 16, 16, 480) }, 520, 960)
 	narrow.Frame()
-	if _, ok := narrow.AccessNamed("DotIsle 点阵标识"); !ok {
-		t.Fatal("窄屏模式下点阵标识卡片缺失")
+	if _, ok := narrow.AccessNamed("关于点屿品牌卡片"); !ok {
+		t.Fatal("窄屏模式下品牌卡片缺失")
 	}
 }
 

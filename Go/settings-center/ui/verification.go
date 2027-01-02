@@ -83,18 +83,10 @@ func Verify(output string) (err error) {
 				State: map[string]any{"pendingPage": "", "title": "此刻，正在聆听", "artist": "验收示例", "position": float64(66), "duration": float64(240),
 					"settings":     map[string]any{"SettingsTheme": map[bool]string{false: "Light", true: "Dark"}[dark]},
 					"musicPreview": map[string]any{"coverPath": coverPath, "lyricFrame": map[string]any{"currentLine": "把这一刻留给自己"}}}}
-			if route.page >= PageOverview60 && route.page <= PageSedentary60 {
-				a.Shell60 = true
-			}
+			a.Shell60 = true
 			a.Prefs.Dark = dark
 			if route.tab >= TabIslandFirst && route.tab <= TabIslandLast {
 				a.IslandTab = route.tab - TabIslandFirst
-			}
-			a.overview.loaded = true
-			a.overview.config = prefs.DefaultOverview()
-			if route.scroll {
-				a.overview.config.View = "scroll"
-				deckPos, deckTarget, deckSpringIdle = 0, 0, true
 			}
 			if route.name == "gesture-tutorial" || route.name == "gesture-recovery" {
 				a.startGestureTutorial()

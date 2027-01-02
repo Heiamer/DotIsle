@@ -84,28 +84,27 @@ func (a *App) offlineRecoveryDialogView(w, h float32) {
 		a.requestRebuild()
 	}, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(AlphaCol(0, 0.42)))
-		panel.Style(
-			s.Width(dw), s.Height(dh), s.Radius(16),
-			s.Background(Col(t.surface)), s.BorderWidth(1), s.BorderColor(Col(t.border)),
-		).Label("离线恢复面板")
+		panel.Style(s.Width(dw), s.Height(dh)).Label("离线恢复面板")
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			heading60("灵动岛等待连接", 24, 22, 18, t.text, dw-84)
-			IconButton(p, "关闭离线恢复面板", dw-54, 14, 36, 36, "close", false, true, func() {
+			iconTile60(&t, "bolt", 24, 18, 36, t.orange)
+			heading60("灵动岛等待连接", 70, 17, 17, t.text, dw-126)
+			label60("未检测到主程序在线，可一键恢复或导出诊断", 70, 40, 12, t.secondary, 400, dw-126)
+			shellIconButton60(&t, "offline-close", "关闭离线恢复面板", "close", dw-48, 18, 32, func() {
 				open = false
 				a.showOfflineRecovery = false
 			})
+			rule60(&t, 0, 68, dw)
 
-			label60("当前未检测到灵动岛主程序在线。您可以直接启动主程序、立即触发重连，或导出离线诊断包以排查原因。", 24, 54, 12.5, t.secondary, 400, dw-48)
-
-			btnTop := float32(106)
+			btnTop := float32(84)
 			if errMsg := strings.TrimSpace(a.ConnErr); errMsg != "" {
 				ui.Box().Style(
-					s.Position(s.Absolute), s.Left(24), s.Top(100), s.Width(dw-48), s.Height(34),
-					s.Radius(8), s.Background(AlphaCol(t.orange, 0.12)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.orange, 0.32)),
+					s.Position(s.Absolute), s.Left(24), s.Top(82), s.Width(dw-48), s.Height(36),
+					s.Radius(10), s.Background(AlphaCol(t.orange, 0.12)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.orange, 0.30)),
 				).IgnoreInput(true).Children(func() {
-					label60("最近连接状态："+errMsg, 10, 8, 11.5, t.orange, 500, dw-68).Style(s.Overflow(s.Clip)).IgnoreInput(true)
+					label60("最近连接状态："+errMsg, 12, 9, 12, t.orange, 500, dw-72).Style(s.Overflow(s.Clip)).IgnoreInput(true)
 				})
-				btnTop = 146
+				btnTop = 130
 			}
 
 			actionW := dw - 48
@@ -113,11 +112,11 @@ func (a *App) offlineRecoveryDialogView(w, h float32) {
 				open = false
 				a.launchIslandCoreAction()
 			})
-			Button60(&t, "offline-reconnect", 24, btnTop+54, actionW, 42, "立即重连", "refresh", ButtonKindSecondary, true, func() {
+			Button60(&t, "offline-reconnect", 24, btnTop+52, actionW, 42, "立即重连", "refresh", ButtonKindSecondary, true, func() {
 				open = false
 				a.reconnectIslandAction()
 			})
-			Button60(&t, "offline-export-diag", 24, btnTop+108, actionW, 42, "导出诊断包", "download", ButtonKindSecondary, true, func() {
+			Button60(&t, "offline-export-diag", 24, btnTop+104, actionW, 42, "导出诊断包", "download", ButtonKindSecondary, true, func() {
 				open = false
 				a.exportDiagnosticsAction()
 			})

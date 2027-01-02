@@ -196,7 +196,7 @@ func TestSettingsGeneral60Aliases(t *testing.T) {
 	for _, cat := range settingsCategories {
 		count += len(cat.sections)
 	}
-	if count != 19 {
+	if count != 20 {
 		t.Fatalf("public settings leaves=%d", count)
 	}
 	for _, tc := range []struct{ in, leaf, want uint8 }{{TabRoot, 4, 4}, {240, 128, 128}, {241, 132, 132}, {242, 2, 2}, {243, 8, 8}, {244, 4, 4}, {245, 3, 3}, {246, 9, 4}, {9, 9, 4}} {

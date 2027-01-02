@@ -124,11 +124,11 @@ func (a *App) workflowDialog60() {
 				for i, stage := range stages {
 					y := float32(i) * 54
 					active := !frozen && i >= first
-					Button60(&t, "编辑阶段 "+stage.Name, 0, y+3, width-262, 42, stage.Name, "", 3, active, func() { a.openStageDialog(i) }).Label("编辑阶段 " + stage.Name)
+					Button60(&t, fmt.Sprintf("编辑阶段-%d", i), 0, y+3, width-262, 42, stage.Name, "", 3, active, func() { a.openStageDialog(i) }).Label("编辑阶段 " + stage.Name)
 					centered60(fmt.Sprintf("%d 分钟", stage.Minutes), width-253, y+3, 70, 42, 12, t.secondary, 400)
-					Button60(&t, "上移", width-181, y+8, 32, 32, "↑", "", 2, active && i > first, func() { _ = wfMoveStage(i, -1) }).Label("上移 " + stage.Name)
-					Button60(&t, "下移", width-144, y+8, 32, 32, "↓", "", 2, active && i+1 < len(stages), func() { _ = wfMoveStage(i, 1) }).Label("下移 " + stage.Name)
-					Button60(&t, "删除阶段", width-104, y+8, 50, 32, "删除", "", 2, active && len(stages) > max(wfStageMin, first+1), func() { _ = wfDeleteStage(i) }).Label("删除阶段 " + stage.Name)
+					Button60(&t, fmt.Sprintf("上移-%d", i), width-181, y+8, 32, 32, "↑", "", 2, active && i > first, func() { _ = wfMoveStage(i, -1) }).Label("上移 " + stage.Name)
+					Button60(&t, fmt.Sprintf("下移-%d", i), width-144, y+8, 32, 32, "↓", "", 2, active && i+1 < len(stages), func() { _ = wfMoveStage(i, 1) }).Label("下移 " + stage.Name)
+					Button60(&t, fmt.Sprintf("删除阶段-%d", i), width-104, y+8, 50, 32, "删除", "", 2, active && len(stages) > max(wfStageMin, first+1), func() { _ = wfDeleteStage(i) }).Label("删除阶段 " + stage.Name)
 				}
 			})
 		})

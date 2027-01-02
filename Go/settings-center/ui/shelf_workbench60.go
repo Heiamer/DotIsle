@@ -11,6 +11,42 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const tabShelfClipboardInbox uint8 = 11
+
+func (a *App) shelfSnapshotMap() map[string]any {
+	if a.State == nil {
+		return nil
+	}
+	m, _ := a.State["fileShelf"].(map[string]any)
+	return m
+}
+
+func (a *App) clipboardSnapshotMap() map[string]any {
+	if a.State == nil {
+		return nil
+	}
+	m, _ := a.State["clipboardHistory"].(map[string]any)
+	return m
+}
+
+func (a *App) inboxSnapshotMap() map[string]any {
+	if a.State == nil {
+		return nil
+	}
+	m, _ := a.State["notificationInbox"].(map[string]any)
+	return m
+}
+
+func mapIntField(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	if f, ok := m[key].(float64); ok {
+		return int(f)
+	}
+	return 0
+}
+
 // shelfWorkbench60Page 「暂存与剪贴板」6.0 效率工作台：
 // 顶部两张状态卡（点击切换分区，右侧为总开关）+ 当前分区内容 + 可折叠高级参数抽屉，
 // 完整对接原生本地文件/文件夹选取、Win32 OLE 拖出、TTL 自动过期清理、隐私剪贴板检索。通知收件箱位于「通知与 IM」页。
@@ -43,68 +79,53 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 	}
 }
 
-// shelfOverviewStrip60 draws one card per section: click to open it, switch it on the right.
+// shelfOverviewStrip60 以单行轻量顶栏呈现分区切换、当前容量摘要与启用开关，取代双巨型大卡。
 func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, clipSnap map[string]any, shelfCnt, clipCnt int, canAct bool) float32 {
-	const gap, cardH = themes.CardGap60, float32(78)
+	const barH float32 = 56
 	shelfOn := a.leafBool("FileShelfEnabled", true)
 	clipOn := a.leafBool("ClipboardHistoryEnabled", false)
 	shelfMax := int(a.leafFloat("FileShelfMaxItems", 24))
 	ttlHours := int(a.leafFloat("FileShelfTtlHours", 0))
 
-	shelfMeta := fmt.Sprintf("容量上限 %d · 永久保留", shelfMax)
-	if ttlHours > 0 {
-		shelfMeta = fmt.Sprintf("容量上限 %d · %d 小时自动过期", shelfMax, ttlHours)
+	card60(t, x, y, w, barH, themes.RadiusCard60)
+	tabs := []string{
+		fmt.Sprintf("文件暂存架 (%d)", shelfCnt),
+		fmt.Sprintf("剪贴板历史 (%d)", clipCnt),
 	}
-	if a.leafBool("FileShelfAutoClearAfterDrag", false) {
-		shelfMeta = fmt.Sprintf("容量上限 %d · 拖出后自动清理", shelfMax)
-	}
-	clipMeta := fmt.Sprintf("已拦截敏感/密码 %d 条", mapIntField(clipSnap, "privacySkipped"))
-	if !clipOn {
-		clipMeta = "隐私优先 · 默认关闭"
-	}
-
-	cards := [2]struct {
-		icon, title, value, meta string
-		key, toggle              string
-		tone                     uint32
-		on                       bool
-	}{
-		{"folder", "文件暂存架", fmt.Sprintf("%d 项", shelfCnt), shelfMeta, "FileShelfEnabled", "启用文件暂存架", boolColor(shelfOn, t.blue, t.muted), shelfOn},
-		{"clipboard", "剪贴板历史", fmt.Sprintf("%d 条", clipCnt), clipMeta, "ClipboardHistoryEnabled", "启用剪贴板历史", boolColor(clipOn, t.green, t.muted), clipOn},
-	}
-	cw := (w - gap) / 2
-	for i, c := range cards {
-		cx := x + float32(i)*(cw+gap)
-		a.renderShelfSummaryCard60(t, cx, y, cw, cardH, i, c.icon, c.title, c.value, c.meta, c.tone)
-		toggle60(t, cx+cw-52, y+(cardH-24)/2, c.on, func() {
-			a.retainDisabledPage60 = PageShelf60
-			a.pushNative(c.key, !c.on)
-		}).Disabled(!canAct).Label(c.toggle)
-	}
-	return y + cardH
-}
-
-func (a *App) renderShelfSummaryCard60(t *tokens60, x, y, w, h float32, tab int, icon, title, value, meta string, tone uint32) {
-	selected := a.shelfTab60 == tab
-	btn := ui.ButtonBase().Key(fmt.Sprintf("shelf-overview-%d", tab)).Style(
-		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(themes.RadiusCard60), s.Cursor(s.CursorPointer),
-	).Label(title)
-	if selected {
-		btn.Style(s.Background(activeFill60(t)), s.BorderWidth(1), s.BorderColor(Col(t.blue)))
-	} else {
-		btn.Style(s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t), s.Hover(s.BorderColor(Col(t.blue))))
-	}
-	btn.OnClick(func() {
-		a.shelfTab60 = tab
+	tabW := min(float32(280), w*0.44)
+	segmented60(t, tabs, x+14, y+11, tabW, 34, min(a.shelfTab60, 1), func(idx int) {
+		a.shelfTab60 = idx
 		a.requestRebuild()
 	})
-	btn.Children(func() {
-		iconTile60(t, icon, 14, 20, 38, tone)
-		label60(title, 62, 11, 12.5, t.secondary, 500, w-132).IgnoreInput(true)
-		heading60(value, 62, 30, 16, t.text, w-132).IgnoreInput(true)
-		label60(meta, 62, 54, 11, t.muted, 400, w-74).Style(s.Overflow(s.Clip)).IgnoreInput(true)
-	})
+
+	isClip := a.shelfTab60 == 1
+	activeOn := shelfOn
+	activeKey := "FileShelfEnabled"
+	toggleLabel := "启用文件暂存架"
+	meta := fmt.Sprintf("上限 %d 项 · 永久保留", shelfMax)
+	if ttlHours > 0 {
+		meta = fmt.Sprintf("上限 %d 项 · %d 小时过期", shelfMax, ttlHours)
+	}
+	if a.leafBool("FileShelfAutoClearAfterDrag", false) {
+		meta = fmt.Sprintf("上限 %d 项 · 拖出自动清理", shelfMax)
+	}
+	if isClip {
+		activeOn = clipOn
+		activeKey = "ClipboardHistoryEnabled"
+		toggleLabel = "启用剪贴板历史"
+		if clipOn {
+			meta = fmt.Sprintf("隐私保护中 · 已拦截 %d 条敏感内容", mapIntField(clipSnap, "privacySkipped"))
+		} else {
+			meta = "默认关闭 · 开启后自动跳过密码与验证码"
+		}
+	}
+	metaW := max(float32(100), w-tabW-104)
+	rightLabel60(meta, x+tabW+24, y+19, metaW, 12, t.secondary, false)
+	toggle60(t, x+w-52, y+16, activeOn, func() {
+		a.retainDisabledPage60 = PageShelf60
+		a.pushNative(activeKey, !activeOn)
+	}).Key("shelf-active-toggle").Disabled(!canAct).Label(toggleLabel)
+	return y + barH
 }
 
 func (a *App) pickShelfFile60() {
@@ -222,8 +243,12 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	shelfErr := stateString(snap, "", "error")
 	ttlHours := int(a.leafFloat("FileShelfTtlHours", 0))
 
-	// 顶部快捷操作条：原生选文件 / 选文件夹 + 粘贴路径直添 + 批量操作
-	card60(t, x, cursor, w, 98, themes.RadiusCard60)
+	// 顶部单行极简操作条：粘贴路径 + 添加 + 选文件 + 选文件夹（有文件时再浮现批量管理操作，彻底消除空态死灰按钮墙）
+	barH := float32(56)
+	if len(items) > 0 {
+		barH = 98
+	}
+	card60(t, x, cursor, w, barH, themes.RadiusCard60)
 	pathSig := a.namedStringSignal("shelf-path", a.shelfPathDraft60)
 	ui.Effect(func() {
 		if v := pathSig.Get(); v != a.shelfPathDraft60 {
@@ -255,62 +280,39 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	Button60(t, "shelf-pick-file", btnX+82, cursor+12, 86, 32, "选文件", "folder", ButtonKindSecondary, canAct, a.pickShelfFile60)
 	Button60(t, "shelf-pick-folder", btnX+174, cursor+12, 94, 32, "选文件夹", "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
 
-	// 第二行批量操作与拖出快捷键提示
-	rule60(t, x+14, cursor+52, w-28)
-	label60("支持拖入屏幕顶部灵动岛，或直接拖出至微信、浏览器与任意应用", x+14, cursor+64, 12, t.secondary, 400, max(120, w-364)).Style(s.Overflow(s.Clip))
-	Button60(t, "shelf-copy-all", x+w-344, cursor+59, 82, 28, "全部复制", "", ButtonKindSecondary, canAct && len(items) > 0, func() {
-		a.command("shelfCopyToClipboard", map[string]any{})
-	})
-	Button60(t, "shelf-prune", x+w-256, cursor+59, 76, 28, "清理失效", "", ButtonKindSecondary, canAct && missingCount > 0, func() {
-		a.command("shelfPruneMissing", map[string]any{})
-	})
-	Button60(t, "shelf-prune-expired", x+w-174, cursor+59, 78, 28, "清理过期", "", ButtonKindSecondary, canAct && len(items) > 0 && ttlHours > 0, func() {
-		a.command("shelfPruneExpired", map[string]any{})
-	})
-	Button60(t, "清空文件暂存架", x+w-90, cursor+59, 76, 28, "清空", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
-		a.command("shelfClear", map[string]any{})
-	})
-	cursor += 110
+	if len(items) > 0 {
+		rule60(t, x+14, cursor+52, w-28)
+		label60(fmt.Sprintf("已暂存 %d 项 · 支持直接拖出至任意应用或复制为系统文件对象", len(items)), x+14, cursor+64, 12, t.secondary, 400, max(120, w-364)).Style(s.Overflow(s.Clip))
+		Button60(t, "shelf-copy-all", x+w-344, cursor+59, 82, 28, "全部复制", "", ButtonKindSecondary, canAct, func() {
+			a.command("shelfCopyToClipboard", map[string]any{})
+		})
+		Button60(t, "shelf-prune", x+w-256, cursor+59, 76, 28, "清理失效", "", ButtonKindSecondary, canAct && missingCount > 0, func() {
+			a.command("shelfPruneMissing", map[string]any{})
+		})
+		Button60(t, "shelf-prune-expired", x+w-174, cursor+59, 78, 28, "清理过期", "", ButtonKindSecondary, canAct && ttlHours > 0, func() {
+			a.command("shelfPruneExpired", map[string]any{})
+		})
+		Button60(t, "清空文件暂存架", x+w-90, cursor+59, 76, 28, "清空", "delete", ButtonKindSecondary, canAct, func() {
+			a.command("shelfClear", map[string]any{})
+		})
+	}
+	cursor += barH + 12
 
 	if shelfErr != "" {
 		cursor = StatusBanner60(t, themes.ToneCritical, "", shelfErr, "", x, cursor, w, "", nil) + 12
 	}
 
 	if len(items) == 0 {
-		dropH := float32(284)
+		// 极简通透拖放空态：零重复选文件按钮、零营销说明卡片堆砌
+		dropH := float32(196)
 		card60(t, x, cursor, w, dropH, themes.RadiusCard60)
 		ui.Box().Style(
-			s.Position(s.Absolute), s.Left(x+18), s.Top(cursor+18), s.Width(w-36), s.Height(168),
-			s.Radius(14), s.Background(AlphaCol(t.blue, 0.045)), s.BorderWidth(1.2), s.BorderColor(AlphaCol(t.blue, 0.28)),
+			s.Position(s.Absolute), s.Left(x+18), s.Top(cursor+18), s.Width(w-36), s.Height(dropH-36),
+			s.Radius(14), s.Background(AlphaCol(t.blue, 0.04)), s.BorderWidth(1.2), s.BorderColor(AlphaCol(t.blue, 0.26)),
 		).IgnoreInput(true)
-		iconTile60(t, "folder", x+(w-44)/2, cursor+34, 44, t.blue)
-		centered60("将任意文件或文件夹拖到屏幕顶部灵动岛", x+24, cursor+86, w-48, 22, 15, t.text, 600)
-		centered60("仅保存路径引用、不复制体积；暂存后可随时拖出到微信、浏览器或任意目标应用。", x+36, cursor+112, w-72, 20, 12.5, t.secondary, 400)
-		Button60(t, "shelf-empty-file", x+w/2-122, cursor+142, 116, 32, "选择本地文件", "add", ButtonKindPrimary, canAct, a.pickShelfFile60)
-		Button60(t, "shelf-empty-dir", x+w/2+6, cursor+142, 116, 32, "选择文件夹", "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
-
-		// 底部三步高效流说明卡
-		tips := [3]struct {
-			icon, title, desc string
-			tone              uint32
-		}{
-			{"open_with", "拖入灵动岛即暂存", "跨应用传递文件，免切桌面翻目录", t.blue},
-			{"clock", "支持自动过期与清理", "右上角参数设置可配 TTL 与拖出自动清空", t.green},
-			{"clipboard", "原生拖出 / CF_HDROP", "卡片支持一键拖出或复制为系统文件对象", t.orange},
-		}
-		const tipGap float32 = 12
-		tipW := (w - 36 - tipGap*2) / 3
-		for i, tip := range tips {
-			tx := x + 18 + float32(i)*(tipW+tipGap)
-			ty := cursor + 200
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(tx), s.Top(ty), s.Width(tipW), s.Height(66),
-				s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)),
-			).IgnoreInput(true)
-			iconTile60(t, tip.icon, tx+10, ty+15, 36, tip.tone)
-			label60(tip.title, tx+54, ty+13, 12.5, t.text, 600, tipW-62).Style(s.Overflow(s.Clip))
-			label60(tip.desc, tx+54, ty+34, 11, t.secondary, 400, tipW-62).Style(s.Overflow(s.Clip))
-		}
+		iconTile60(t, "folder", x+(w-46)/2, cursor+42, 46, t.blue)
+		centered60("将任意文件或文件夹拖到屏幕顶部灵动岛", x+24, cursor+100, w-48, 22, 15, t.text, 600)
+		centered60("仅记录路径引用、不复制体积；暂存后可随时拖出至微信、浏览器或任意目标应用。", x+36, cursor+128, w-72, 20, 12.5, t.secondary, 400)
 		return cursor + dropH + 16
 	}
 

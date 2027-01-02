@@ -1292,6 +1292,13 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         aiSessionsDirty.store(true, std::memory_order_relaxed);
         SetEvent(server.wake.value);
     });
+    aiSessions.setQuotaIngestHandler([this](std::string_view payload, int64_t nowSec) -> size_t {
+        const size_t ingested = quotaMonitor.ingestBridgePayload(payload, nowSec);
+        if (ingested > 0) {
+            SetEvent(server.wake.value);
+        }
+        return ingested;
+    });
     if (aiCfg.enabled) {
         const Text hookPipe = testPipe()
             ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
@@ -5324,11 +5331,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"aiQuotaRefresh") {
             // 若指定 provider（如前端一键「立即检测」），自动启用总开关与对应工具开关后再立即强制读取
             const auto prov = field(value, L"provider");
-            if (!prov.empty() && (prov == L"codex" || prov == L"claude" || prov == L"antigravity" || prov == L"cursor") && !invalidSettings) {
+            if (const auto* info = prov.empty() ? nullptr : ai_quota::findProvider(prov);
+                info && info->supportsLocalToggle && info->localSettingKey && info->localSettingKey[0] != L'\0' && !invalidSettings) {
                 auto next = Object::Parse(config.Stringify());
                 auto merged = next.GetNamedObject(L"AiQuotaMonitor", Object{});
                 merged.SetNamedValue(L"enabled", flag(true));
-                merged.SetNamedValue(prov, flag(true));
+                merged.SetNamedValue(info->localSettingKey, flag(true));
                 next.SetNamedValue(L"AiQuotaMonitor", merged);
                 saveSettings(next);
                 config = next;

@@ -25,19 +25,51 @@ func (a *App) quota20Page(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	state, settings := a.quotaState60()
 	const tabH float32 = 38
-	left := x
-	for _, tab := range []struct {
+	tabs := []struct {
 		view int
 		name string
-	}{{quotaViewNow, "剩余额度"}, {quotaViewTrend, "用量趋势"}, {quotaViewSources, "来源与接入"}} {
-		tabW := textWidth60(tab.name, 13) + 28
-		tabItem60(&t, fmt.Sprintf("quota-view-%d", tab.view), tab.name, tab.name, left, y, tabW, tabH, a.quotaSubPage60 == tab.view, func() {
+	}{{quotaViewNow, "剩余额度"}, {quotaViewTrend, "用量趋势"}, {quotaViewSources, "来源与接入"}}
+	var totalW float32 = 6
+	var widths [3]float32
+	for i, tab := range tabs {
+		widths[i] = textWidth60(tab.name, 13) + 28
+		totalW += widths[i]
+		if i > 0 {
+			totalW += 2
+		}
+	}
+	ui.Box().Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(totalW), style.Height(tabH),
+		style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)),
+	).IgnoreInput(true)
+	left := x + 3
+	for i, tab := range tabs {
+		tab := tab
+		tabW := widths[i]
+		selected := a.quotaSubPage60 == tab.view
+		btn := ui.ButtonBase().Key(fmt.Sprintf("quota-view-%d", tab.view)).Label(tab.name).AccessSelected(selected).Style(
+			style.Position(style.Absolute), style.Left(left), style.Top(y+3), style.Width(tabW), style.Height(tabH-6),
+			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.97)), poseOnlySnappy,
+		)
+		if selected {
+			btn.Style(style.Background(Col(t.controlSelected)))
+			if t.highContrast {
+				btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
+			} else {
+				btn.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
+			}
+		} else {
+			btn.Style(style.Background(style.Transparent), style.Hover(style.Background(hoverFill60(&t))))
+		}
+		btn.OnClick(wrapClick(func() {
 			a.quotaSubPage60, a.quotaRemove60 = tab.view, ""
 			ensureScroll(&a.Scroll[PageQuota60]).ScrollTo(0, 0)
+		}))
+		btn.Children(func() {
+			centered60(tab.name, 0, 0, tabW, tabH-6, 13, boolColor(selected, t.text, t.secondary), boolWeight(selected, 600, 400)).IgnoreInput(true)
 		})
-		left += tabW + 4
+		left += tabW + 2
 	}
-	rule60(&t, x, y+tabH-1, w)
 	y += tabH + themes.SpaceLG60
 
 	switch a.quotaSubPage60 {
@@ -263,7 +295,7 @@ func quotaResetText60(at, now int64) string {
 	return fmt.Sprintf("%d 天 %d 小时后重置 · %s", left/86400, left%86400/3600, quotaFormatResetShort60(at, now))
 }
 
-// quotaTrendView60 is the draggable timeline of past use and coming resets.
+// quotaTrendView60 呈现清晰直观的 AI 用量趋势折线图与重置排期看板。
 func (a *App) quotaTrendView60(t *tokens60, state map[string]any, x, y, w float32) float32 {
 	var readings []map[string]any
 	for _, reading := range quotaReadings60(state) {
@@ -280,17 +312,76 @@ func (a *App) quotaTrendView60(t *tokens60, state map[string]any, x, y, w float3
 		}
 	}
 	if len(readings) == 0 {
-		EmptyState60(t, "gauge", "还没有用量记录", "读取到额度后，这里会显示消耗和重置时间。", x, y, w, 212, "选择来源", func() { a.quotaSubPage60 = quotaViewSources })
+		EmptyState60(t, "gauge", "还没有用量记录", "读取到额度后，这里会显示消耗曲线和重置倒计时。", x, y, w, 212, "选择来源", func() { a.quotaSubPage60 = quotaViewSources })
 		return y + 212
 	}
 	if !a.quotaSpanPicked60 {
-		a.quotaSpan60 = 2
+		a.quotaSpan60 = 1 // 默认 24 小时，最贴合 5 小时/日/周 AI 额度观察窗口
 	}
-	segmented60(t, []string{"1 小时", "1 天", "7 天", "30 天"}, x, y, 260, 32, a.quotaSpan60, func(i int) {
-		a.quotaSpan60, a.quotaSpanPicked60, a.quotaOffsetSec60 = i, true, 0
+	// 校验已选服务商仍在当前列表中
+	if a.quotaTrendProvider60 != "" {
+		found := false
+		for _, r := range readings {
+			if stateString(r, "", "provider") == a.quotaTrendProvider60 {
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.quotaTrendProvider60 = ""
+		}
+	}
+
+	// 顶部控制栏：左侧时间窗口分段 + 右侧服务商快捷筛选（多于 1 个服务商时显示）
+	segmented60(t, []string{"6 小时", "24 小时", "7 天", "30 天"}, x, y, 276, 32, a.quotaSpan60, func(i int) {
+		a.quotaSpan60, a.quotaSpanPicked60 = i, true
+		a.requestRebuild()
 	})
-	if a.quotaOffsetSec60 != 0 {
-		Button60(t, "时间轴回到现在", x+272, y, 84, 32, "回到现在", "", ButtonKindSecondary, true, func() { a.quotaOffsetSec60 = 0 }).Label("回到现在")
+	if len(readings) > 1 && w >= 560 {
+		labels := make([]string, 0, len(readings)+1)
+		ids := make([]string, 0, len(readings)+1)
+		labels = append(labels, "全部来源")
+		ids = append(ids, "")
+		sel := 0
+		for _, r := range readings {
+			pid := stateString(r, "", "provider")
+			pname := stateString(r, pid, "name")
+			if pid == a.quotaTrendProvider60 {
+				sel = len(ids)
+			}
+			labels = append(labels, pname)
+			ids = append(ids, pid)
+		}
+		if len(labels) <= 5 {
+			segW := min(w-296, float32(len(labels))*84)
+			if segW >= float32(len(labels))*56 {
+				segmented60(t, labels, x+w-segW, y, segW, 32, sel, func(i int) {
+					a.quotaTrendProvider60 = ids[i]
+					a.requestRebuild()
+				})
+			}
+		} else {
+			curName := labels[sel]
+			a.popoverMenu60("quota-trend-provider", curName, "筛选来源", func(menu *ui.Menu) {
+				for i, name := range labels {
+					pid := ids[i]
+					menu.Item(name).Checked(pid == a.quotaTrendProvider60).OnClick(func() {
+						a.quotaTrendProvider60 = pid
+						a.requestRebuild()
+					})
+				}
+			}).Style(style.Position(style.Absolute), style.Left(x+w-156), style.Top(y+1), style.Width(156), style.Height(30))
+		}
 	}
-	return a.quotaTimelineBoard60(t, readings, quotaHistoryFromState60(state), x, y+46, w)
+
+	filtered := readings
+	if a.quotaTrendProvider60 != "" {
+		filtered = nil
+		for _, r := range readings {
+			if stateString(r, "", "provider") == a.quotaTrendProvider60 {
+				filtered = append(filtered, r)
+			}
+		}
+	}
+	return a.quotaTimelineBoard60(t, filtered, quotaHistoryFromState60(state), x, y+46, w)
 }

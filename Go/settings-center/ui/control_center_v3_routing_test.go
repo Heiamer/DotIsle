@@ -3,7 +3,6 @@ package ui
 import (
 	"testing"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -64,92 +63,73 @@ func TestShell60SettingsSearchRoutingAndNoHijack132(t *testing.T) {
 		}
 	})
 
-	t.Run("Legacy shell keeps all tabs in settings panel", func(t *testing.T) {
-		a := newTestApp(t)
-		a.Shell60 = false
-		a.State["pendingPage"] = ""
-		a.Page = PageHome
-
-		for _, tab := range []uint8{128, 129, 130, 131, 132, tabIslandProgressStyles} {
-			a.openSettingsSearchMatch(tab)
-			if a.Page != PageSettings || a.SettingsTab != tab {
-				t.Fatalf("tab %d under legacy shell: got (page=%d, tab=%d), want (PageSettings=%d, %d)",
-					tab, a.Page, a.SettingsTab, PageSettings, tab)
-			}
-		}
-	})
 }
 
-func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
+func TestShell60SettingsSearchClickRouting(t *testing.T) {
 	RegisterFonts()
-
-	t.Run("clicking search result 播放器与同步 keeps tab 132 in PageSettings", func(t *testing.T) {
-		a := newTestApp(t)
-		a.Shell60 = true
-		a.State["pendingPage"] = ""
-		a.Page = PageIsland60
-		a.openSettings(TabRoot)
-
-		tt := ui.NewTester(a.viewDynamic(func() {
-			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-				a.settingsPanelView(1024, 720)
-			})
-		}), 1024, 720)
-		tt.Frame()
-
-		if err := tt.Click("搜索设置"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Type("播放器与同步")
-		tt.Frame()
-		if err := tt.Click("设置搜索结果 播放器与同步"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		if a.Page != PageSettings || a.SettingsTab != 132 {
-			t.Fatalf("clicking search result 播放器与同步 under Shell60: got (page=%d, tab=%d), want (PageSettings=%d, 132)",
-				a.Page, a.SettingsTab, PageSettings)
-		}
-	})
-
-	t.Run("pressing Enter on search 播放进度样式 routes to PageIsland60 motion stage", func(t *testing.T) {
-		a := newTestApp(t)
-		a.Shell60 = true
-		a.State["pendingPage"] = ""
-		a.Page = PageIsland60
-		a.openSettings(TabRoot)
-
-		tt := ui.NewTester(a.viewDynamic(func() {
-			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-				a.settingsPanelView(1024, 720)
-			})
-		}), 1024, 720)
-		tt.Frame()
-
-		if err := tt.Click("搜索设置"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Type("播放进度样式")
-		tt.Key(0, ui.KeyEnter)
-		tt.Frame()
-		if a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 {
-			t.Fatalf("pressing Enter on search 播放进度样式 under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, motion stage)",
-				a.Page, a.islandBaseTab, PageIsland60)
-		}
-	})
+	for _, tc := range []struct {
+		query string
+		page  int
+		tab   uint8
+	}{
+		{"播放器与同步", PageSettings, 132},
+		{"播放进度样式", PageIsland60, 0},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			a := newTestApp(t)
+			a.Shell60 = true
+			a.State["pendingPage"] = ""
+			a.Page = PageIsland60
+			a.openSettings(TabRoot)
+			tt := ui.NewTester(a.View, 1220, 900)
+			tt.Frame()
+			if err := tt.Click("搜索功能与设置"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type(tc.query)
+			tt.Frame()
+			if err := tt.Click(tc.query); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if a.Page != tc.page || (tc.page == PageSettings && a.SettingsTab != tc.tab) {
+				t.Fatalf("搜索结果跳转错误：page=%d tab=%d", a.Page, a.SettingsTab)
+			}
+			if tc.page == PageIsland60 && a.islandBaseTab != islandMotionStage60 {
+				t.Fatalf("播放进度样式未进入动效页：baseTab=%d", a.islandBaseTab)
+			}
+			if a.topSearchQuery20 != "" {
+				t.Fatalf("跳转后未清空搜索词：%q", a.topSearchQuery20)
+			}
+		})
+	}
 }
 
 func TestMotionStageShowsProgressStyles(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
+	a.Connected = true
 	a.Page, a.islandBaseTab = PageIsland60, islandMotionStage60
 	tt := ui.NewTester(a.viewDynamic(func() { a.island20Page(16, 16, 940) }), 980, 1200)
 	tt.Frame()
-	for _, name := range []string{"进度条样式 标准", "滑块样式 无滑块", "滑块样式 十二叶"} {
-		if _, found := tt.AccessByRole(ui.RoleButton, name); !found {
-			t.Fatalf("missing %q", name)
-		}
+	if err := tt.Click("进度条样式"); err != nil {
+		t.Fatalf("open bar style menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("标准") || !tt.HasText("波浪") {
+		t.Fatalf("bar style menu missing expected options: %v", tt.Texts())
+	}
+	if err := tt.Click("标准"); err != nil {
+		t.Fatalf("pick bar style: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("滑块样式"); err != nil {
+		t.Fatalf("open thumb style menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("无滑块") || !tt.HasText("十二叶") {
+		t.Fatalf("thumb style menu missing expected options: %v", tt.Texts())
 	}
 	if tt.HasText("布局编辑器") {
 		t.Fatal("standalone layout editor is still exposed")
@@ -168,20 +148,6 @@ func TestApplyPendingPageLayoutAndFallback(t *testing.T) {
 		if a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 {
 			t.Fatalf("pendingPage=layout under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, motion stage)",
 				a.Page, a.islandBaseTab, PageIsland60)
-		}
-	})
-
-	t.Run("Legacy shell routes pendingPage layout to PageSettings tabIslandProgressStyles", func(t *testing.T) {
-		a := newTestApp(t)
-		a.Shell60 = false
-		a.Page = PageHome
-
-		a.State["pendingPage"] = "layout"
-		a.State["pendingRequestId"] = float64(102)
-		a.applyPendingPage()
-		if a.Page != PageSettings || a.SettingsTab != tabIslandProgressStyles {
-			t.Fatalf("pendingPage=layout under legacy shell: got (page=%d, tab=%d), want (PageSettings=%d, %d)",
-				a.Page, a.SettingsTab, PageSettings, tabIslandProgressStyles)
 		}
 	})
 

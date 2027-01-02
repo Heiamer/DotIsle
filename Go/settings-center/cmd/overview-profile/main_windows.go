@@ -70,7 +70,8 @@ func main() {
 		notices = append(notices, map[string]any{"id": fmt.Sprint(i), "title": "持续滚动测试通知", "body": "固定合成内容，不读取用户通知", "appName": "点屿", "kind": "notice", "date": "2026-11-16", "clock": "09:00"})
 	}
 	state["todos"], state["notificationHistory"] = todos, notices
-	a := &center.App{Prefs: prefs.Default(), Data: data, State: state, SettingsTab: center.TabRoot}
+	a := &center.App{Shell60: true, Prefs: prefs.Default(), Data: data, State: state, Page: center.PageIsland60, SettingsTab: center.TabRoot}
+	profilePages := []int{center.PageIsland60, center.PageFocus60, center.PageWidgets, center.PageQuota60, center.PageSettings}
 	getMemory := windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
 	start := time.Now()
 	var samples []sample
@@ -112,12 +113,9 @@ func main() {
 				}
 				previous = c.Now()
 				frame++
-				// Exercise hundreds of ring seams in both directions.
-				progress := float64(frame) * .2
-				if frame > *frames/2 {
-					progress = float64(*frames-frame) * .2
+				if frame%15 == 0 {
+					a.Page = profilePages[(frame/15)%len(profilePages)]
 				}
-				a.PreviewOverviewProgress(progress, c.Now())
 			}
 			at := time.Now()
 			a.View()

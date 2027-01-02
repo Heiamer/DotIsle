@@ -85,8 +85,8 @@ func TestShell60Captures(t *testing.T) {
 		}, want: []string{"通用与窗口", "启动与窗口", "开机启动"}},
 		{name: "S-settings-layouts", page: PageSettings, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.SettingsTab = 128
-			a.settingsPanel.bodyHeight = 1400
-			a.settingsPanel.scroll.ScrollTo(0, 260)
+			a.contentH[PageSettings] = 1400
+			a.Scroll[PageSettings].ScrollTo(0, 260)
 		}, want: []string{"双栏均衡", "宽幅歌词", "居中沉浸"}},
 		{name: "W-widgets-solid-dark", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidDark")

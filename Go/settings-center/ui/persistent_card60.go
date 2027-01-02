@@ -4,60 +4,234 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func persistentModeDesc(mode string) string {
-	if mode == "active_only" {
-		return "不显示小条，其他功能照常使用。"
-	}
-	return "小条会一直留在屏幕上。"
+// persistentWidgetMeta 描述常驻胶囊与信息条的全部可选实时指标。
+var persistentWidgetMeta = []struct {
+	id, label, desc, defaultInteract string
+}{
+	{"clock", "时钟", "当前时间与星期", "display_only"},
+	{"cpu", "CPU 占用", "实时处理器负载", "display_only"},
+	{"gpu", "显卡占用", "实时 GPU 负载", "display_only"},
+	{"memory", "内存占用", "当前系统内存占用", "display_only"},
+	{"network", "实时网速", "当前下行与上行速率", "display_only"},
+	{"disk", "磁盘读写", "实时硬盘读写吞吐", "display_only"},
+	{"battery", "电脑电量", "笔记本电池电量与充电态", "display_only"},
+	{"devices", "外设电量", "蓝牙耳机、鼠标与手柄电量", "display_only"},
+	{"ai_quota", "AI 额度", "直达工作台 AI 额度页", "expandable"},
+	{"todo", "待办提醒", "直达工作台待办清单页", "expandable"},
+	{"weather", "实时天气", "当前温度与天气图标", "display_only"},
+	{"system_load", "系统负载", "精简 CPU 与内存概览", "display_only"},
 }
 
-func persistentLayoutDesc(layoutStyle string) string {
+func persistentWidgetLabel(id string) string {
+	for _, m := range persistentWidgetMeta {
+		if m.id == id {
+			return m.label
+		}
+	}
+	return id
+}
+
+func persistentWidgetDesc(id string) string {
+	for _, m := range persistentWidgetMeta {
+		if m.id == id {
+			return m.desc
+		}
+	}
+	return ""
+}
+
+func persistentWidgetHasDetail(id string) bool {
+	return id == "todo" || id == "ai_quota"
+}
+
+func persistentNonExpandMode(layoutStyle string) string {
 	if layoutStyle == "compact_pager" {
-		return "一次只显示一个，滚动鼠标滚轮可以换下一个。"
+		return "page_only"
 	}
-	return "选中的内容排成一排，一眼都能看到。"
+	return "display_only"
 }
 
-func persistentTriggerDesc(expandTrigger string) string {
-	if expandTrigger == "click" {
-		return "点一下「待办提醒」或「AI 额度」，才会打开。"
+func persistentNormalizeWidgetModes(cfg map[string]any) {
+	layoutStyle := persistentStr(cfg, "layout_style", "compact_pager")
+	widgets, _ := cfg["widgets"].([]any)
+	for _, raw := range widgets {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if persistentWidgetHasDetail(persistentStr(item, "id", "")) {
+			item["interact_mode"] = "expandable"
+		} else {
+			item["interact_mode"] = persistentNonExpandMode(layoutStyle)
+		}
 	}
-	return "鼠标停在「待办提醒」或「AI 额度」上，就会自动打开。"
+	if widgets != nil {
+		cfg["widgets"] = widgets
+	}
 }
 
-// persistentSample60 返回预览里每项内容显示的示例文字，帮助用户一眼看懂小条长什么样。
+func (a *App) persistentConfigSnapshot() map[string]any {
+	defMode := "active_only"
+	if a.State != nil {
+		if kv, ok := a.State["IslandKeepVisibleEnabled"].(bool); ok && kv {
+			defMode = "always_on"
+		}
+	}
+	out := map[string]any{
+		"mode":                    defMode,
+		"layout_style":            "compact_pager",
+		"strip_style":             "inline",
+		"edge_peek_anchor":        "top",
+		"idle_content":            "clock",
+		"idle_clock_format":       "date_hm",
+		"strip_max_tiles":         float64(6),
+		"strip_max_width":         float64(760),
+		"strip_compress_on_media": true,
+		"avoid_maximized":         true,
+		"idle_opacity":            float64(75),
+		"expand_trigger":          "hover",
+		"hover_expand_delay_ms":   float64(220),
+		"collapse_delay_ms":       float64(360),
+		"wheel_paging_enabled":    true,
+		"global_click_through":    false,
+		"reduced_motion":          false,
+	}
+	defaultWidgets := make([]any, 0, len(persistentWidgetMeta))
+	for _, m := range persistentWidgetMeta {
+		defOn := m.id == "clock" || m.id == "cpu" || m.id == "memory" || m.id == "ai_quota"
+		defaultWidgets = append(defaultWidgets, map[string]any{
+			"id":            m.id,
+			"enabled":       defOn,
+			"interact_mode": m.defaultInteract,
+		})
+	}
+	out["widgets"] = defaultWidgets
+
+	if raw, ok := a.State["persistent"].(map[string]any); ok {
+		for k, v := range raw {
+			if k == "widgets" {
+				if arr, ok := v.([]any); ok && len(arr) > 0 {
+					copied := make([]any, 0, len(arr)+len(persistentWidgetMeta))
+					seen := map[string]bool{}
+					for _, item := range arr {
+						if m, ok := item.(map[string]any); ok {
+							clone := map[string]any{}
+							for mk, mv := range m {
+								clone[mk] = mv
+							}
+							if id, ok := clone["id"].(string); ok && id != "" && id != "mic" && id != "pin" {
+								seen[id] = true
+								copied = append(copied, clone)
+							}
+						}
+					}
+					for _, meta := range persistentWidgetMeta {
+						if !seen[meta.id] {
+							copied = append(copied, map[string]any{
+								"id":            meta.id,
+								"enabled":       false,
+								"interact_mode": meta.defaultInteract,
+							})
+						}
+					}
+					if len(copied) > 0 {
+						out["widgets"] = copied
+					}
+				}
+				continue
+			}
+			out[k] = v
+		}
+	}
+	if mode := persistentStr(out, "mode", "always_on"); mode != "always_on" && mode != "active_only" && mode != "edge_peek" {
+		out["mode"] = "always_on"
+	}
+	persistentNormalizeWidgetModes(out)
+	return out
+}
+
+func (a *App) commitPersistentConfig(cfg map[string]any) {
+	if a.State == nil {
+		a.State = map[string]any{}
+	}
+	a.State["persistent"] = cfg
+	a.command("updatePersistent", map[string]any{"persistent": cfg})
+	a.Refresh()
+}
+
+// setUnifiedPersistentEnabled60 原子同步常驻模式总开关，彻底消除“常驻工作台”与“屏幕小条”双开关互斥割裂。
+func (a *App) setUnifiedPersistentEnabled60(enable bool) {
+	cfg := a.persistentConfigSnapshot()
+	if enable {
+		if persistentStr(cfg, "mode", "active_only") == "active_only" {
+			cfg["mode"] = "always_on"
+		}
+		a.pushNative("IslandKeepVisibleEnabled", true)
+		a.commitPersistentConfig(cfg)
+		return
+	}
+	cfg["mode"] = "active_only"
+	a.pushNative("IslandKeepVisibleEnabled", false)
+	a.commitPersistentConfig(cfg)
+}
+
+func persistentStr(cfg map[string]any, key, def string) string {
+	if v, ok := cfg[key].(string); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+func persistentBool(cfg map[string]any, key string, def bool) bool {
+	if b, ok := cfg[key].(bool); ok {
+		return b
+	}
+	return def
+}
+
+func persistentInt(cfg map[string]any, key string, def int) int {
+	if f, ok := cfg[key].(float64); ok {
+		return int(math.Round(f))
+	}
+	if i, ok := cfg[key].(int); ok {
+		return i
+	}
+	return def
+}
+
 func persistentSample60(id string) string {
 	switch id {
 	case "clock":
-		return "14:30"
+		return "周六 14:30"
 	case "cpu":
-		return "CPU 23%"
+		return "CPU 21%"
 	case "gpu":
-		return "显卡 18%"
+		return "GPU 18%"
 	case "memory":
-		return "内存 48%"
+		return "内存 50%"
 	case "network":
-		return "网速 1.2 MB/s"
+		return "↓ 1.2M"
 	case "disk":
-		return "磁盘 0 MB/s"
+		return "磁盘 12M"
 	case "battery":
-		return "电量 86%"
+		return "86%"
 	case "devices":
 		return "耳机 72%"
 	case "ai_quota":
-		return "AI 额度 80%"
+		return "AI 49%"
 	case "todo":
-		return "待办 3 件"
+		return "待办 3"
 	case "weather":
-		return "晴 22°C"
+		return "晴 22°"
 	case "system_load":
-		return "CPU 23% · 内存 48%"
+		return "21% · 50%"
 	}
 	return id
 }
@@ -76,299 +250,458 @@ func persistentEnabled60(widgets []any) []string {
 	return ids
 }
 
-// persistentSwitchRow60 是一整行都能点的大开关，比小拨钮更好点、更好懂。
-func persistentSwitchRow60(t *tokens60, key, title string, x, y, w, h float32, on bool, onClick func()) {
-	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	btn := ui.ButtonBase().Key(key).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(12), s.Background(Col(t.inset)), s.Cursor(s.CursorPointer)).Label(title)
-	if t.highContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		btn.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
-	}
-	btn.Style(s.Hover(s.Background(Col(mix(t.inset, t.text, .04)))))
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(0), s.Width(w-90), s.Height(h), s.Justify(s.Center), s.Align(s.Start)).IgnoreInput(true).Children(func() {
-			// TODO(mygo 1.0): .TextColor(Col(t.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(title).Style(s.Font(textFamily60(title)), s.FontSize(14), s.FixedLineHeight(19), s.TextColor(Col(t.text)), s.FontWeight(500), s.SingleLine(true))
-		})
-		track := t.switchOff
-		if on {
-			track = t.blue
-		}
-		// TODO(mygo 1.0): .Background(Col(track)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		trackBox := ui.Box().Style(s.Position(s.Absolute), s.Left(w-56), s.Top((h-24)/2), s.Width(40), s.Height(24), s.Radius(12), s.Background(Col(track))).IgnoreInput(true)
-		if t.highContrast {
-			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-			trackBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
-		}
-		knobX := float32(2)
-		if on {
-			knobX = 18
-		}
-		knob := ui.Box().Style(s.Position(s.Absolute), s.Left(w-56+knobX), s.Top((h-24)/2+2), s.Width(20), s.Height(20), s.Radius(10), s.Background(Col(toggleThumbColor60(t, on)))).IgnoreInput(true)
-		if !t.highContrast {
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-			knob.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(0x000000, .20)}))
-		}
-	})
-}
-
-// previewTextWidth60 给示例文字留一点余量，避免单行文本被省略号截断。
 func previewTextWidth60(text string) float32 {
-	return textWidth60(text, 13) + 14
+	return textWidth60(text, 12.5) + 14
 }
 
 func previewText60(text string, x, y, w, h float32, rgb uint32, weight int) {
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Justify(s.Center), s.Align(s.Center)).IgnoreInput(true).Children(func() {
-		ui.Text(text).Style(s.Font(textFamily60(text)), s.FontFeatures("tnum"), s.FontSize(13), s.FixedLineHeight(17), s.TextColor(Col(rgb)), s.FontWeight(s.Weight(weight)), s.SingleLine(true))
+		ui.Text(text).Style(s.Font(textFamily60(text)), s.FontFeatures("tnum"), s.FontSize(12.5), s.FixedLineHeight(17), s.TextColor(Col(rgb)), s.FontWeight(s.Weight(weight)), s.SingleLine(true))
 	})
 }
 
-// persistentStripPreview60 画出小条在屏幕上的样子（示例数据），改选项时立即变化。
-func persistentStripPreview60(t *tokens60, x, y, w float32, layoutStyle string, widgets []any, mode string) {
-	const pillH float32 = 54
-	const darkBg uint32 = 0x1B1F25
-	const darkInk uint32 = 0xFFFFFF
-	const accent uint32 = 0x6CB8FF
+// persistentDesktopPreview60 以桌面顶边缩略舞台直观展示三种成熟静息形态（精简刘海 / 信息长条 / 贴边隐身）。
+func persistentDesktopPreview60(t *tokens60, x, y, w, h float32, mode, layoutStyle string, widgets []any, on bool) {
+	// 微型桌面顶边背景舞台
+	stageBg := uint32(0xE8EEF7)
+	if t.dark {
+		stageBg = 0x1A202B
+	}
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(14), s.Background(Col(stageBg)), s.BorderWidth(1), hairline60(t), s.Overflow(s.Clip),
+	).IgnoreInput(true)
 
-	if mode == "active_only" {
-		const pillW float32 = 260
-		px := x + (w-pillW)/2
-		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(t.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(t.control))).IgnoreInput(true)
-		previewText60("小条已关闭", px, y, pillW, pillH, t.secondary, 400)
+	// 顶部模拟屏幕边框线
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(3),
+		s.Background(AlphaCol(t.text, 0.08)),
+	).IgnoreInput(true)
+
+	const darkBg uint32 = 0x14171D
+	const darkInk uint32 = 0xF4F6FA
+	const accent uint32 = 0x60A5FA
+
+	if !on {
+		const pw float32 = 220
+		px := x + (w-pw)/2
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(px), s.Top(y+20), s.Width(pw), s.Height(38),
+			s.Radius(19), s.Background(Col(t.control)),
+		).IgnoreInput(true)
+		previewText60("常驻模式已关闭 · 仅活动时显示", px, y+20, pw, 38, t.secondary, 500)
+		centered60("开启右上角开关后，灵动岛将在空闲时优雅停驻屏幕边缘", x+16, y+68, w-32, 18, 12, t.secondary, 400).IgnoreInput(true)
+		return
+	}
+
+	if mode == "edge_peek" {
+		// 贴边隐身唤醒：极细 6px 顶边微光指示条，零遮挡标签栏
+		const barW float32 = 124
+		px := x + (w-barW)/2
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(px), s.Top(y+4), s.Width(barW), s.Height(6),
+			s.Radius(3), s.Background(Col(t.blue)),
+		).IgnoreInput(true)
+		centered60("贴边隐身 · 零遮挡屏幕", x+16, y+30, w-32, 20, 13, t.text, 600).IgnoreInput(true)
+		centered60("鼠标轻触屏幕最顶边，或将文件拖至顶边即可无感唤出工作台", x+16, y+54, w-32, 18, 12, t.secondary, 400).IgnoreInput(true)
 		return
 	}
 
 	enabled := persistentEnabled60(widgets)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(enabled) == 0 {
-		const pillW float32 = 280
-		px := x + (w-pillW)/2
-		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
-		previewText60("还没有选内容", px, y, pillW, pillH, 0xB8C0CC, 400)
-		return
-	}
-
 	if layoutStyle == "compact_pager" {
-		const pillW float32 = 260
+		// 精简刘海胶囊：居中紧凑胶囊（约 184px），内含当前指标 + 底部微点，不挡浏览器标签
+		const pillW, pillH float32 = 196, 38
 		px := x + (w-pillW)/2
-		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
-		id := enabled[0]
-		text := persistentSample60(id)
-		tw := previewTextWidth60(text)
-		startX := px + (pillW-tw)/2
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if persistentWidgetHasDetail(id) {
-			// TODO(mygo 1.0): .Left(startX - 5) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(startX-5), s.Top(y+24), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(accent))).IgnoreInput(true)
+		py := y + 14
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pillW), s.Height(pillH),
+			s.Radius(19), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.14)),
+		).IgnoreInput(true)
+		sample := "周六 14:30"
+		if len(enabled) > 0 {
+			sample = persistentSample60(enabled[0])
 		}
-		previewText60(text, startX, y-2, tw, pillH, darkInk, 500)
-		dots := len(enabled)
-		if dots > 8 {
-			dots = 8
-		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(px+16), s.Top(py+15), s.Width(8), s.Height(8),
+			s.Radius(4), s.Background(Col(accent)),
+		).IgnoreInput(true)
+		previewText60(sample, px+24, py, pillW-44, pillH, darkInk, 600)
+		dots := min(len(enabled), 5)
 		if dots > 1 {
-			const dotSize float32 = 4
-			const gap float32 = 6
-			total := float32(dots)*dotSize + float32(dots-1)*gap
-			dx := px + (pillW-total)/2
+			const ds, dg float32 = 3.5, 5
+			tot := float32(dots)*ds + float32(dots-1)*dg
+			dx := px + (pillW-tot)/2
 			for i := 0; i < dots; i++ {
-				col := AlphaCol(0xFFFFFF, .35)
+				col := AlphaCol(0xFFFFFF, 0.30)
 				if i == 0 {
 					col = Col(accent)
 				}
-				// TODO(mygo 1.0): .Left(dx + float32(i)*(dotSize+gap)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Position(s.Absolute), s.Left(dx+float32(i)*(dotSize+gap)), s.Top(y+44), s.Width(dotSize), s.Height(dotSize), s.Radius(dotSize/2), s.Background(col)).IgnoreInput(true)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(dx+float32(i)*(ds+dg)), s.Top(py+pillH-6.5), s.Width(ds), s.Height(ds), s.Radius(ds/2), s.Background(col)).IgnoreInput(true)
 			}
 		}
+		centered60("精简胶囊停驻顶边 · 悬停或点击任意处直接展开六页工作台，滚轮切换指标", x+16, y+64, w-32, 18, 12, t.secondary, 400).IgnoreInput(true)
 		return
 	}
 
-	// 全部放在一排：放不下时用 +N 表示。
+	// 桌面信息长条：单行精炼排版，放不下自动 +N
+	const pillH float32 = 36
+	const padX, gap float32 = 16, 14
 	type chip struct {
-		text   string
-		detail bool
-		textW  float32
-		w      float32
+		text  string
+		textW float32
 	}
-	const padX float32 = 18
-	const gap float32 = 16
 	var chips []chip
 	used := float32(0)
 	remaining := 0
-	avail := int(w) - int(padX*2)
+	avail := int(w-36) - int(padX*2)
+	if len(enabled) == 0 {
+		enabled = []string{"clock"}
+	}
 	for i, id := range enabled {
-		text := persistentSample60(id)
-		textW := previewTextWidth60(text)
-		detail := persistentWidgetHasDetail(id)
-		cw := textW
-		if detail {
-			cw += 11
-		}
-		need := int(cw)
+		txt := persistentSample60(id)
+		tw := previewTextWidth60(txt)
+		need := int(tw)
 		if len(chips) > 0 {
 			need += int(gap)
 		}
 		reserve := 0
 		if i+1 < len(enabled) {
-			more := "+" + strconv.Itoa(len(enabled)-i-1)
-			reserve = int(previewTextWidth60(more)+gap) + 1
+			reserve = int(previewTextWidth60("+"+strconv.Itoa(len(enabled)-i-1)) + gap)
 		}
-		if int(used)+need+reserve > avail {
+		if int(used)+need+reserve > avail && len(chips) > 0 {
 			remaining = len(enabled) - i
 			break
 		}
-		chips = append(chips, chip{text, detail, textW, cw})
-		used += cw
+		chips = append(chips, chip{txt, tw})
+		used += tw
 		if len(chips) > 1 {
 			used += gap
 		}
 	}
-	if len(chips) == 0 {
-		id := enabled[0]
-		text := persistentSample60(id)
-		textW := previewTextWidth60(text)
-		detail := persistentWidgetHasDetail(id)
-		cw := textW
-		if detail {
-			cw += 11
-		}
-		chips = append(chips, chip{text, detail, textW, cw})
-		used += cw
-		remaining = len(enabled) - 1
-	}
 	if remaining > 0 {
 		more := "+" + strconv.Itoa(remaining)
 		mw := previewTextWidth60(more)
-		chips = append(chips, chip{more, false, mw, mw})
+		chips = append(chips, chip{more, mw})
 		used += mw + gap
 	}
-	total := used + padX*2
-	pillW := total
-	if pillW > w {
-		pillW = w
-	}
+	pillW := min(w-24, used+padX*2)
 	px := x + (w-pillW)/2
-	// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Width(pillW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
+	py := y + 15
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pillW), s.Height(pillH),
+		s.Radius(18), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.14)),
+	).IgnoreInput(true)
 	cx := px + padX
 	for i, ch := range chips {
 		if i > 0 {
 			cx += gap
-			// TODO(mygo 1.0): .Left(cx - gap/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(cx-gap/2), s.Top(y+16), s.Width(1), s.Height(22), s.Background(AlphaCol(0xFFFFFF, .18))).IgnoreInput(true)
+			ui.Box().Style(s.Position(s.Absolute), s.Left(cx-gap/2), s.Top(py+10), s.Width(1), s.Height(16), s.Background(AlphaCol(0xFFFFFF, 0.18))).IgnoreInput(true)
 		}
-		tx := cx
-		if ch.detail {
-			// TODO(mygo 1.0): .Left(tx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(tx), s.Top(y+24), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(accent))).IgnoreInput(true)
-			tx += 11
+		previewText60(ch.text, cx, py, ch.textW, pillH, darkInk, 500)
+		cx += ch.textW
+	}
+	centered60("信息长条常驻顶边 · 点击或悬停直接展开工作台，放音乐时自动收拢让位", x+16, y+64, w-32, 18, 12, t.secondary, 400).IgnoreInput(true)
+}
+
+func persistentReorderBtn60(t *tokens60, key, label string, up bool, x, y float32, enabled bool, onClick func()) {
+	const sz float32 = 26
+	btn := ui.ButtonBase().Key("btn60-"+key).Label(label).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(sz), s.Height(sz),
+		s.Radius(8), s.Background(s.Transparent),
+	)
+	if enabled {
+		btn.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.92)), poseOnlySnappy)
+		if onClick != nil {
+			btn.OnClick(wrapClick(onClick))
 		}
-		previewText60(ch.text, tx, y, ch.textW, pillH, darkInk, 500)
-		cx += ch.w
+	} else {
+		btn.Disabled(true).DimDisabled(false).Style(s.Cursor(s.CursorDefault))
+	}
+	ink := Col(t.secondary)
+	if !enabled {
+		ink = AlphaCol(t.muted, 0.35)
+	}
+	btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		var path ui.Path
+		if up {
+			path.MoveTo(cx-4.2, cy+2.0).LineTo(cx, cy-2.4).LineTo(cx+4.2, cy+2.0)
+		} else {
+			path.MoveTo(cx-4.2, cy-2.0).LineTo(cx, cy+2.4).LineTo(cx+4.2, cy-2.0)
+		}
+		p.StrokePath(&path, 1.65, ink)
+	})
+}
+
+func persistentWidgetAccent60(t *tokens60, id string) uint32 {
+	switch id {
+	case "clock":
+		return t.blue
+	case "weather":
+		return t.orange
+	case "battery", "devices":
+		return t.green
+	case "todo":
+		return t.focus
+	case "ai_quota":
+		return t.music
+	default:
+		return t.secondary
 	}
 }
 
-func persistent60CardHeight(mode string, widgetCount int) float32 {
-	h := float32(18 + 24 + 22) // 顶边距 + 标题 + 副标题
-	h += 56 + 14               // 总开关
-	h += 54 + 6 + 16 + 16      // 小条预览 + 说明
-	if mode != "active_only" {
-		h += 22 + 22 + float32(widgetCount)*52 + 8 + 10 + 16 + 16 // 显示什么 + 排序说明 + 列表 + 提示
-		h += 22 + 36 + 8 + 16 + 16                                // 怎么显示
-		h += 22 + 36 + 8 + 16 + 16                                // 怎么打开待办和 AI 额度
-	}
-	h += 18 // 底边距
-	return h
-}
-
-// islandPersistent60 把「屏幕小条」直接放在「灵动岛」页，用直白的大白话和实时预览，
-// 不暴露交互模式：待办提醒 / AI 额度固定点一下打开，其余内容只显示且不挡鼠标。
+// islandPersistent60 完整重做后的现代化「常驻模式」中心：
+// 卡片 1（总控开关 + 顶边实时舞台 + 三大成熟静息形态）+ 卡片 2（展开触发、停靠位置与智能避让）+ 卡片 3（胶囊显示指标）。
 func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	cfg := a.persistentConfigSnapshot()
 	mode := persistentStr(cfg, "mode", "always_on")
-	layoutStyle := persistentStr(cfg, "layout_style", "inline_strip")
-	expandTrigger := persistentStr(cfg, "expand_trigger", "hover")
+	layoutStyle := persistentStr(cfg, "layout_style", "compact_pager")
 	widgets, _ := cfg["widgets"].([]any)
-	cardH := persistent60CardHeight(mode, len(widgets))
-	card60(t, x, y, w, cardH, themes.RadiusCard60)
+	on := a.islandBool("IslandKeepVisibleEnabled", false) || mode != "active_only"
+	if on && mode == "active_only" {
+		mode = "always_on"
+	}
 
-	const pad float32 = 22
+	const pad float32 = themes.CardPad60
+	const gap float32 = themes.CardGap60
 	innerW := w - pad*2
 	ix := x + pad
-	iy := y + 18
-	heading60("屏幕小条", ix, iy, 15, t.text, innerW-120)
-	if !a.Shell60 || a.islandBaseTab != 2 || a.islandAdvSubTab != 1 {
-		Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
-			if a.Shell60 {
-				a.showIslandGroup60(2, 1)
-				return
-			}
-			a.openSettings(130)
-		})
-	}
-	iy += 24
-	label60("把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)
-	iy += 22
 
-	// 1. 一个总开关
-	on := mode != "active_only"
-	persistentSwitchRow60(t, "pm-show", "在屏幕上显示小条", ix, iy, innerW, 56, on, func() {
-		if on {
-			cfg["mode"] = "active_only"
+	// ==================== 卡片 1：常驻模式总控 + 实时舞台 + 三种静息形态 ====================
+	const previewH float32 = 92
+	const formH float32 = 70
+	card1H := float32(46 + 12 + previewH + 14)
+	if on {
+		card1H += formH + 14
+	}
+	card60(t, x, y, w, card1H, themes.RadiusCard60)
+	iy := cardHead60(t, "layers", "常驻模式", x, y, w)
+	toggle60(t, x+w-pad-36, y+11, on, func() {
+		a.setUnifiedPersistentEnabled60(!on)
+	}).Key("pm-show").Label("开启常驻模式").AccessSelected(on)
+	iy += 12
+
+	persistentDesktopPreview60(t, ix, iy, innerW, previewH, mode, layoutStyle, widgets, on)
+	iy += previewH + 14
+
+	if on {
+		forms := [3]struct {
+			key, title, badge, desc string
+			selected                bool
+			apply                   func()
+		}{
+			{
+				"compact", "精简刘海胶囊", "推荐", "紧凑停驻顶边，不挡标签栏",
+				mode == "always_on" && layoutStyle == "compact_pager",
+				func() {
+					cfg["mode"] = "always_on"
+					cfg["layout_style"] = "compact_pager"
+					cfg["idle_content"] = "widget_pager"
+					persistentNormalizeWidgetModes(cfg)
+					a.pushNative("IslandKeepVisibleEnabled", true)
+					a.commitPersistentConfig(cfg)
+				},
+			},
+			{
+				"strip", "桌面信息长条", "多指标", "单行排开时钟、负载与额度",
+				mode == "always_on" && layoutStyle == "inline_strip",
+				func() {
+					cfg["mode"] = "always_on"
+					cfg["layout_style"] = "inline_strip"
+					cfg["strip_style"] = "inline"
+					persistentNormalizeWidgetModes(cfg)
+					a.pushNative("IslandKeepVisibleEnabled", true)
+					a.commitPersistentConfig(cfg)
+				},
+			},
+			{
+				"edge", "贴边隐身唤醒", "零遮挡", "缩为顶边微光，触边即唤出",
+				mode == "edge_peek",
+				func() {
+					cfg["mode"] = "edge_peek"
+					cfg["edge_peek_anchor"] = "top"
+					a.pushNative("IslandKeepVisibleEnabled", true)
+					a.commitPersistentConfig(cfg)
+				},
+			},
+		}
+		const fg float32 = 10
+		fw := (innerW - fg*2) / 3
+		for i, fm := range forms {
+			fm := fm
+			fx := ix + float32(i)*(fw+fg)
+			btn := ui.ButtonBase().Key("pm-form-"+fm.key).Label("静息形态 "+fm.title).AccessSelected(fm.selected).Style(
+				s.Position(s.Absolute), s.Left(fx), s.Top(iy), s.Width(fw), s.Height(formH),
+				s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)), s.Cursor(s.CursorPointer),
+				s.Pressed(s.Scale(0.98)), poseOnlySnappy,
+			)
+			if fm.selected {
+				bg := Col(t.controlSelected)
+				if t.dark {
+					bg = activeFill60(t)
+				}
+				btn.Style(s.Background(bg), s.BorderWidth(1.5), s.BorderColor(Col(t.blue)))
+			} else {
+				btn.Style(s.Hover(s.Background(hoverFill60(t))))
+			}
+			btn.OnClick(wrapClick(fm.apply))
+			btn.Children(func() {
+				titleInk := t.text
+				if fm.selected {
+					titleInk = t.blue
+				}
+				label60(fm.title, 12, 12, 13.5, titleInk, 600, fw-64).IgnoreInput(true)
+				bw := badgeWidth60(fm.badge)
+				chip60(t, fm.badge, fw-bw-10, 11, bw, 20, boolColor(fm.selected, t.blue, t.secondary), fm.selected)
+				label60(fm.desc, 12, 40, 11.5, t.secondary, 400, fw-24).Style(s.Overflow(s.Clip)).IgnoreInput(true)
+			})
+		}
+	}
+	y += card1H
+
+	if !on {
+		return y
+	}
+
+	// ==================== 卡片 2：交互触发、停靠位置与智能避让 ====================
+	y += gap
+	expandTrigger := persistentStr(cfg, "expand_trigger", "hover")
+	isHover := expandTrigger != "click"
+	dockMode := a.islandString("dockMode", "Top")
+	if dockMode == "" {
+		if a.islandBool("TaskbarModeEnabled", false) {
+			dockMode = "Taskbar"
 		} else {
-			cfg["mode"] = "always_on"
+			dockMode = "Top"
+		}
+	}
+	sideEdge := a.nestedString("sideDock", "edge", "Left")
+	dockIdx := 0
+	switch dockMode {
+	case "Side":
+		if sideEdge == "Right" {
+			dockIdx = 2
+		} else {
+			dockIdx = 1
+		}
+	case "Taskbar":
+		dockIdx = 3
+	}
+
+	rows2 := 4
+	if isHover {
+		rows2 = 5
+	}
+	card2H := float32(46) + float32(rows2)*themes.RowHeight56 + 4
+	card60(t, x, y, w, card2H, themes.RadiusCard60)
+	cur := cardHead60(t, "sliders", "展开交互与避让", x, y, w)
+
+	// 行 1：展开工作台方式
+	segW := min(float32(236), innerW*0.46)
+	label60("展开工作台方式", ix, cur+9, 14, t.text, 500, innerW-segW-16)
+	label60(boolText(isHover, "鼠标停留在常驻胶囊上即展开，移开自动收回", "仅在点击常驻胶囊时展开工作台"), ix, cur+30, 12, t.secondary, 400, innerW-segW-16)
+	segmented60(t, []string{"悬停展开", "点击展开"}, ix+innerW-segW, cur+11, segW, 34, boolInt(!isHover), func(i int) {
+		if i == 0 {
+			cfg["expand_trigger"] = "hover"
+			a.pushNative("HoverExpand", true)
+		} else {
+			cfg["expand_trigger"] = "click"
+			a.pushNative("HoverExpand", false)
 		}
 		a.commitPersistentConfig(cfg)
 	})
-	iy += 56 + 14
+	cur += themes.RowHeight56
+	rule60(t, ix, cur, innerW)
 
-	// 2. 实时预览
-	persistentStripPreview60(t, ix, iy, innerW, layoutStyle, widgets, mode)
-	iy += 54 + 6
+	// 行 2（仅悬停模式）：停留触发延迟
+	if isHover {
+		delay := persistentInt(cfg, "hover_expand_delay_ms", 220)
+		rangeLine60(t, x, cur, w, "悬停触发延迟", fmt.Sprintf("%d ms", delay), func(sx, sy, sw float32) {
+			Slider(&a.Palette, "pm-hover-delay", sx, sy, sw, 28, clamp01(float64(delay-150)/450), true, func(f float64) {
+				cfg["hover_expand_delay_ms"] = math.Round(150 + clamp01(f)*450)
+				a.commitPersistentConfig(cfg)
+			})
+		})
+		cur += themes.RowHeight56
+		rule60(t, ix, cur, innerW)
+	}
+
+	// 行 3：停靠位置（顶部 / 左侧 / 右侧 / 任务栏 一键切换）
+	dockSegW := min(float32(280), innerW*0.52)
+	label60("停靠位置", ix, cur+9, 14, t.text, 500, innerW-dockSegW-16)
+	label60("选择灵动岛在桌面上的常驻锚点", ix, cur+30, 12, t.secondary, 400, innerW-dockSegW-16)
+	segmented60(t, []string{"顶部", "左侧", "右侧", "任务栏"}, ix+innerW-dockSegW, cur+11, dockSegW, 34, dockIdx, func(i int) {
+		switch i {
+		case 0:
+			a.pushNative("dockMode", "Top")
+		case 1:
+			a.pushNestedField("sideDock", "edge", "Left")
+			a.pushNative("dockMode", "Side")
+		case 2:
+			a.pushNestedField("sideDock", "edge", "Right")
+			a.pushNative("dockMode", "Side")
+		case 3:
+			a.pushNative("dockMode", "Taskbar")
+		}
+	})
+	cur += themes.RowHeight56
+	rule60(t, ix, cur, innerW)
+
+	// 行 4：窗口最大化自动变淡
+	avoidMax := persistentBool(cfg, "avoid_maximized", true)
+	cur = SettingRow60(t, ix, cur, innerW, "窗口最大化时自动变淡", "浏览器或 IDE 全屏化最大化时降低存在感，减少标题栏遮挡。", true, func(rx, ry, rh float32) {
+		toggle60(t, rx-36, ry+(rh-24)/2, avoidMax, func() {
+			cfg["avoid_maximized"] = !avoidMax
+			a.commitPersistentConfig(cfg)
+		}).Key("pm-avoid_maximized").Label("窗口最大化时自动变淡")
+	})
+
+	// 行 5：播放音乐时自动收拢让位
+	compressMedia := persistentBool(cfg, "strip_compress_on_media", true)
+	SettingRow60(t, ix, cur, innerW, "播放音乐时自动收拢", "有音乐歌词或计时进行中时优先让位，保持顶部清爽。", false, func(rx, ry, rh float32) {
+		toggle60(t, rx-36, ry+(rh-24)/2, compressMedia, func() {
+			cfg["strip_compress_on_media"] = !compressMedia
+			a.commitPersistentConfig(cfg)
+		}).Key("pm-strip_compress_on_media").Label("播放音乐时自动收拢")
+	})
+	y += card2H
+
+	// ==================== 卡片 3：常驻胶囊显示内容（贴边隐身态下隐藏） ====================
+	if mode == "edge_peek" {
+		return y
+	}
+	y += gap
 	enabled := persistentEnabled60(widgets)
-	hasDetail := false
+	var enabledLabels []string
 	for _, id := range enabled {
-		if persistentWidgetHasDetail(id) {
-			hasDetail = true
-		}
+		enabledLabels = append(enabledLabels, persistentWidgetLabel(id))
 	}
-	caption := "这就是小条在屏幕上的样子。"
-	if !on {
-		caption = "打开上面的开关，小条就会出现在屏幕上。"
-	} else if len(enabled) == 0 {
-		caption = "在下面打开想看的内容，它就会出现在这里。"
-	} else if layoutStyle == "compact_pager" {
-		caption = "这就是小条在屏幕上的样子，滚轮可以换下一个。"
-		if hasDetail {
-			caption = "这就是小条在屏幕上的样子，滚轮可以换下一个，带蓝点的内容点一下就能打开。"
-		}
-	} else if hasDetail {
-		caption = "这就是小条在屏幕上的样子，带蓝点的内容点一下就能打开。"
+	summary := "暂未选择指标"
+	if len(enabledLabels) > 0 {
+		summary = strings.Join(enabledLabels, " · ")
 	}
-	label60(caption, ix, iy, 12, t.secondary, 400, innerW)
-	iy += 16 + 16
+	extraRowH := themes.RowHeight56
+	card3H := float32(46) + themes.RowHeight56 + extraRowH + 6
+	if a.persistentWidgetsOpen60 {
+		card3H += float32(len(widgets))*46 + 8
+	}
+	card60(t, x, y, w, card3H, themes.RadiusCard60)
+	cur3 := cardHead60(t, "widgets", "胶囊显示内容", x, y, w)
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if on {
-		// 3. 显示什么？
-		label60("小条上显示什么？", ix, iy, 13, t.text, 500, innerW)
-		iy += 22
-		label60("打开想看的内容，点 ↑ ↓ 可以换顺序。", ix, iy, 12, t.secondary, 400, innerW)
-		iy += 16 + 6
-		slotH := float32(len(widgets))*52 + 8
-		// TODO(mygo 1.0): .Height(slotH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(ix), s.Top(iy), s.Width(innerW), s.Height(slotH), s.Radius(10), s.Background(Col(t.inset))).IgnoreInput(true)
-		// 遍历副本，避免同帧内点击上移/下移交换 widgets 时重复渲染同一个 key。
+	const btnW float32 = 122
+	toggleLabel := fmt.Sprintf("管理指标 (%d/%d)", len(enabled), len(widgets))
+	if a.persistentWidgetsOpen60 {
+		toggleLabel = "收起指标列表"
+	}
+	label60("已选显示项", ix, cur3+9, 14, t.text, 500, innerW-btnW-16)
+	label60(summary, ix, cur3+30, 12, t.secondary, 400, innerW-btnW-16).Style(s.Overflow(s.Clip))
+	Button60(t, "pm-manage-widgets", ix+innerW-btnW, cur3+13, btnW, 30, toggleLabel, "", ButtonKindSecondary, true, func() {
+		a.persistentWidgetsOpen60 = !a.persistentWidgetsOpen60
+		a.requestRebuild()
+	})
+	cur3 += themes.RowHeight56
+
+	if a.persistentWidgetsOpen60 {
 		ordered := append([]any(nil), widgets...)
 		for idx, raw := range ordered {
 			idx := idx
@@ -378,30 +711,35 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 			}
 			wid := persistentStr(item, "id", "")
 			en := persistentBool(item, "enabled", false)
-			ry := iy + 4 + float32(idx)*52
-			if idx > 0 {
-				rule60(t, ix+12, ry, innerW-24)
+			ry := cur3 + float32(idx)*46
+			rule60(t, ix+18, ry, innerW-18)
+			dotCol := persistentWidgetAccent60(t, wid)
+			if !en {
+				dotCol = t.muted
 			}
-			label60(persistentWidgetLabel(wid), ix+12, ry+8, 13, t.text, 500, innerW-132)
-			label60(persistentWidgetDesc(wid), ix+12, ry+27, 12, t.secondary, 400, innerW-132)
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(ix), s.Top(ry+19), s.Width(7), s.Height(7), s.Radius(3.5),
+				s.Background(Col(dotCol)),
+			).IgnoreInput(true)
+			label60(persistentWidgetLabel(wid), ix+18, ry+5, 13.5, t.text, 500, innerW-148)
+			label60(persistentWidgetDesc(wid), ix+18, ry+24, 12, t.secondary, 400, innerW-148)
 
-			// 上移 / 下移排序
-			Button60(t, "上移"+wid, ix+innerW-112, ry+14, 24, 24, "↑", "", 3, idx > 0, func() {
+			persistentReorderBtn60(t, "上移"+wid, "上移 "+persistentWidgetLabel(wid), true, ix+innerW-108, ry+10, idx > 0, func() {
 				if idx > 0 {
 					widgets[idx-1], widgets[idx] = widgets[idx], widgets[idx-1]
 					cfg["widgets"] = widgets
 					a.commitPersistentConfig(cfg)
 				}
-			}).Label("上移 " + persistentWidgetLabel(wid))
-			Button60(t, "下移"+wid, ix+innerW-86, ry+14, 24, 24, "↓", "", 3, idx < len(widgets)-1, func() {
+			})
+			persistentReorderBtn60(t, "下移"+wid, "下移 "+persistentWidgetLabel(wid), false, ix+innerW-78, ry+10, idx < len(widgets)-1, func() {
 				if idx < len(widgets)-1 {
 					widgets[idx+1], widgets[idx] = widgets[idx], widgets[idx+1]
 					cfg["widgets"] = widgets
 					a.commitPersistentConfig(cfg)
 				}
-			}).Label("下移 " + persistentWidgetLabel(wid))
+			})
 
-			toggle60(t, ix+innerW-52, ry+14, en, func() {
+			toggle60(t, ix+innerW-36, ry+11, en, func() {
 				item["enabled"] = !en
 				if layoutStyle == "compact_pager" {
 					cfg["idle_content"] = "widget_pager"
@@ -410,102 +748,36 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 				a.commitPersistentConfig(cfg)
 			}).Label("显示 " + persistentWidgetLabel(wid))
 		}
-		iy += slotH + 10
+		cur3 += float32(len(widgets))*46 + 8
+	}
 
-		hint := "在屏幕上点「待办提醒」或「AI 额度」，就能打开它；其他内容只是看看，不会挡住鼠标。"
-		if layoutStyle == "compact_pager" {
-			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
-		}
-		label60(hint, ix, iy, 12, t.secondary, 400, innerW)
-		iy += 16 + 16
-
-		// 4. 小条怎么显示？
-		label60("小条怎么显示？", ix, iy, 13, t.text, 500, innerW)
-		iy += 22
-		layouts := []string{"inline_strip", "compact_pager"}
-		layoutIdx := 0
-		if layoutStyle == "compact_pager" {
-			layoutIdx = 1
-		}
-		segmented60(t, []string{"全部放在一排", "一次只看一个"}, ix, iy, innerW, 36, layoutIdx, func(i int) {
-			cfg["layout_style"] = layouts[i]
-			if layouts[i] == "compact_pager" {
-				cfg["idle_content"] = "widget_pager"
-			}
-			persistentNormalizeWidgetModes(cfg)
-			a.commitPersistentConfig(cfg)
+	rule60(t, ix, cur3, innerW)
+	if layoutStyle == "compact_pager" {
+		wheelOn := persistentBool(cfg, "wheel_paging_enabled", true)
+		SettingRow60(t, ix, cur3, innerW, "滚轮快速切换指标", "鼠标停在精简胶囊上滚动滚轮，即可循环查看已选指标。", false, func(rx, ry, rh float32) {
+			toggle60(t, rx-36, ry+(rh-24)/2, wheelOn, func() {
+				cfg["wheel_paging_enabled"] = !wheelOn
+				a.commitPersistentConfig(cfg)
+			}).Key("pm-wheel_paging_enabled").Label("滚轮快速切换指标")
 		})
-		iy += 36
-		label60(persistentLayoutDesc(layoutStyle), ix, iy+8, 12, t.secondary, 400, innerW)
-		iy += 8 + 16 + 16
-
-		// 5. 怎么打开待办和 AI 额度？
-		label60("怎么打开待办和 AI 额度？", ix, iy, 13, t.text, 500, innerW)
-		iy += 22
-		triggerIdx := 0
-		if expandTrigger == "click" {
-			triggerIdx = 1
-		}
-		segmented60(t, []string{"鼠标移上去就打开", "点一下才打开"}, ix, iy, innerW, 36, triggerIdx, func(i int) {
-			if i == 0 {
-				cfg["expand_trigger"] = "hover"
-			} else {
-				cfg["expand_trigger"] = "click"
-			}
-			a.commitPersistentConfig(cfg)
-		})
-		iy += 36
-		label60(persistentTriggerDesc(expandTrigger), ix, iy+8, 12, t.secondary, 400, innerW)
-		iy += 8 + 16 + 16
-	}
-	return y + cardH
-}
-
-// islandStripDetails60 holds the finer strip options, shown while the strip is on.
-func (a *App) islandStripDetails60(t *tokens60, x, y, w float32) float32 {
-	cfg := a.persistentConfigSnapshot()
-	if persistentStr(cfg, "mode", "always_on") == "active_only" {
-		return y
-	}
-	set := func(key string, value any) {
-		cfg[key] = value
-		a.commitPersistentConfig(cfg)
-	}
-	y = SectionHeader60(t, "小条细节", "", x, y, w)
-	if persistentStr(cfg, "expand_trigger", "hover") == "hover" {
-		delay := persistentInt(cfg, "hover_expand_delay_ms", 300)
-		y = rangeRow60(t, x, y, w, "停留多久才打开", fmt.Sprintf("%.1f 秒", float64(delay)/1000), func(sx, sy, sw float32) {
-			Slider(&a.Palette, "pm-hover-delay", sx, sy, sw, 28, clamp01(float64(delay-150)/450), true, func(f float64) {
-				set("hover_expand_delay_ms", math.Round(150+clamp01(f)*450))
-			})
-		})
-	}
-	type toggleRow struct {
-		title, detail, key string
-		def                bool
-	}
-	rows := []toggleRow{{"减弱动画", "少一些弹跳和缩放，看起来更安静。", "reduced_motion", false}}
-	title, options := "一行最多显示几个", [][2]string{{"2 个", "2"}, {"4 个", "4"}, {"6 个", "6"}, {"8 个", "8"}}
-	current := fmt.Sprint(persistentInt(cfg, "strip_max_tiles", 10))
-	pick := func(v string) {
-		n, _ := strconv.Atoi(v)
-		set("strip_max_tiles", float64(n))
-	}
-	if persistentStr(cfg, "layout_style", "inline_strip") == "compact_pager" {
-		rows = append(rows, toggleRow{"滚轮切换内容", "用鼠标滚轮切换显示的内容。", "wheel_paging_enabled", true})
-		title, options = "平时显示什么", [][2]string{{"时间日期", "clock"}, {"不显示", "blank"}, {"选中的内容", "widget_pager"}}
-		current = persistentStr(cfg, "idle_content", "clock")
-		pick = func(v string) { set("idle_content", v) }
 	} else {
-		rows = append(rows,
-			toggleRow{"放音乐时自动缩短", "放音乐或计时时，小条自动变短。", "strip_compress_on_media", true},
-			toggleRow{"窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", "avoid_maximized", false})
+		maxTiles := persistentInt(cfg, "strip_max_tiles", 6)
+		tileOpts := []int{2, 4, 6, 8}
+		tileLabels := []string{"2 个", "4 个", "6 个", "8 个"}
+		tileIdx := 2
+		for i, v := range tileOpts {
+			if maxTiles <= v {
+				tileIdx = i
+				break
+			}
+		}
+		label60("长条最多同屏显示", ix, cur3+9, 14, t.text, 500, innerW-segW-16)
+		label60("超出数量将自动折叠为 +N 徽标", ix, cur3+30, 12, t.secondary, 400, innerW-segW-16)
+		segmented60(t, tileLabels, ix+innerW-segW, cur3+11, segW, 34, tileIdx, func(i int) {
+			cfg["strip_max_tiles"] = float64(tileOpts[i])
+			a.commitPersistentConfig(cfg)
+		})
 	}
-	card60(t, x, y, w, generalChoiceH60(w, len(options))+float32(len(rows))*themes.RowHeight56, 0)
-	y = generalChoice60(t, x, y, w, title, options, current, true, pick)
-	for i, row := range rows {
-		on := persistentBool(cfg, row.key, row.def)
-		y = generalToggle60(t, x, y, w, row.title, row.detail, "pm-"+row.key, on, i < len(rows)-1, func() { set(row.key, !on) })
-	}
-	return y + themes.CardGap60
+
+	return y + card3H
 }

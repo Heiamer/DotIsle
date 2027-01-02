@@ -59,6 +59,8 @@ func TestWordMotion60(t *testing.T) {
 	a.showIslandGroup60(islandMotionStage60, 0)
 	tt.SetPreferences(ui.Preferences{TextScale: 1})
 	tt.Frame()
+	a.Scroll[PageIsland60].ScrollTo(0, 280)
+	tt.Frame()
 	var sent []string
 	a.onCommand = func(name string, body any) {
 		p := body.(map[string]any)
@@ -67,10 +69,18 @@ func TestWordMotion60(t *testing.T) {
 		}
 		sent = append(sent, p["value"].(string))
 	}
-	if err := tt.Click("弹跳"); err != nil {
-		t.Fatal(err)
+	pickWord := func(title string) {
+		t.Helper()
+		if err := tt.Click("选择逐字动效"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click(title); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
 	}
-	tt.Frame()
+	pickWord("弹跳")
 	if a.musicStage.wordPreview != "Bounce" || len(sent) != 0 {
 		t.Fatal("offline motion should be preview only")
 	}
@@ -81,9 +91,7 @@ func TestWordMotion60(t *testing.T) {
 	a.Refresh()
 	tt.Frame()
 	for i, opt := range wordModes60 {
-		if err := tt.Click(opt.title); err != nil {
-			t.Fatal(err)
-		}
+		pickWord(opt.title)
 		if len(sent) != i+1 || sent[i] != opt.key {
 			t.Fatal("wrong motion", sent)
 		}
@@ -115,6 +123,8 @@ func TestLyricLayers60(t *testing.T) {
 	a.showIslandGroup60(islandMotionStage60, 0)
 	tt.SetPreferences(ui.Preferences{TextScale: 1})
 	tt.Frame()
+	a.Scroll[PageIsland60].ScrollTo(0, 320)
+	tt.Frame()
 	var keys []string
 	a.onCommand = func(name string, raw any) {
 		body, ok := raw.(map[string]any)
@@ -130,12 +140,18 @@ func TestLyricLayers60(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	pickParticle := func(name string) {
+		t.Helper()
+		click("选择氛围粒子")
+		click(name)
+	}
 	for i, opt := range lyricLayerOptions60 {
-		click(opt.title)
+		pickParticle(opt.title)
 		if !a.musicStage.layers[i] || len(keys) != 0 || a.settings()[opt.key] != nil {
 			t.Fatal("offline effect leaked into real settings", opt.key)
 		}
 	}
+	a.Scroll[PageIsland60].ScrollTo(0, 0)
 	a.musicStage.elapsed = 4390 * time.Millisecond
 	a.musicStage.playing = false
 	a.Refresh()
@@ -147,10 +163,11 @@ func TestLyricLayers60(t *testing.T) {
 		t.Fatal("plain view did not remove effects")
 	}
 	a.Connected = true
+	a.Scroll[PageIsland60].ScrollTo(0, 320)
 	a.Refresh()
 	tt.Frame()
 	for i, opt := range lyricLayerOptions60 {
-		click(opt.title)
+		pickParticle(opt.title)
 		if len(keys) != i+1 || keys[i] != opt.key {
 			t.Fatal("wrong effect update", keys)
 		}
@@ -160,6 +177,8 @@ func TestLyricLayers60(t *testing.T) {
 func TestLyricTransition60(t *testing.T) {
 	a, tt := navigationTester60(t)
 	a.showIslandGroup60(islandMotionStage60, 0)
+	tt.Frame()
+	a.Scroll[PageIsland60].ScrollTo(0, 260)
 	tt.Frame()
 	var sent []string
 	a.onCommand = func(name string, body any) {
@@ -176,7 +195,12 @@ func TestLyricTransition60(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	selectMode("星散")
+	pickLine := func(label string) {
+		t.Helper()
+		selectMode("选择换行动效")
+		selectMode(label)
+	}
+	pickLine("星散")
 	if len(sent) != 0 || a.musicStage.preview != "Scatter" || a.settings()["LyricTransition"] != nil {
 		t.Fatal("offline choice must not write to settings")
 	}
@@ -184,7 +208,7 @@ func TestLyricTransition60(t *testing.T) {
 	a.Refresh()
 	tt.Frame()
 	for i, label := range []string{"星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤", "轻移"} {
-		selectMode(label)
+		pickLine(label)
 		want := []string{"Scatter", "Ink", "Flip", "Curtain", "Wave", "Zoom", "Comet", "Slide"}[i]
 		if len(sent) != i+1 || sent[i] != want {
 			t.Fatalf("%s sent %v", label, sent)
@@ -269,4 +293,60 @@ func TestMusicStage60Layout(t *testing.T) {
 		t.Fatalf("narrow controls overlap or clip: %v %v", play, glow)
 	}
 	recordUIFixFrame(t, "stage-narrow", tt)
+}
+
+func TestAllControlCenterEnumsMatchNativeContract(t *testing.T) {
+	validLines := map[string]bool{
+		"Slide": true, "Scatter": true, "Ink": true, "Flip": true,
+		"Curtain": true, "Wave": true, "Zoom": true, "Comet": true,
+	}
+	validWords := map[string]bool{
+		"None": true, "Bounce": true, "Wave": true, "Pop": true, "Flip": true,
+		"Swing": true, "Glow": true, "Stretch": true, "Kick": true, "Tilt": true,
+		"Squeeze": true, "Drop": true, "Shake": true, "Typewriter": true,
+		"JumpIn": true, "WipeIn": true, "FadeIn": true,
+	}
+	validBars := map[string]bool{
+		"Normal": true, "Wavy": true, "Rounded": true, "Thin": true,
+		"Thick": true, "Gradient": true, "Segmented": true, "Dots": true,
+	}
+	validThumbs := map[string]bool{
+		"None": true, "Default": true, "Circle": true, "Square": true, "Pill": true,
+		"Diamond": true, "Flower": true, "Heart": true, "Cookie": true, "Puffy": true,
+		"Clover": true, "Clover8": true, "Gem": true, "Triangle": true,
+		"Pentagon": true, "Cookie12": true, "Clam": true,
+	}
+	for _, p := range motionPresets60 {
+		if !validLines[p.line] {
+			t.Fatalf("preset %s has invalid LyricTransition %q", p.key, p.line)
+		}
+		if !validWords[p.word] {
+			t.Fatalf("preset %s has invalid LyricWordMotion %q", p.key, p.word)
+		}
+		if !validBars[p.bar] {
+			t.Fatalf("preset %s has invalid ProgressBarStyle %q", p.key, p.bar)
+		}
+		if !validThumbs[p.thumb] {
+			t.Fatalf("preset %s has invalid ProgressBarThumbSelection %q", p.key, p.thumb)
+		}
+	}
+	for _, opt := range musicBarStyles {
+		if !validBars[opt[1]] {
+			t.Fatalf("musicBarStyles has invalid bar style %q", opt[1])
+		}
+	}
+	for _, opt := range stageProgressThumbs {
+		if !validThumbs[opt[1]] {
+			t.Fatalf("stageProgressThumbs has invalid thumb %q", opt[1])
+		}
+	}
+	// 确认隐藏后显示不再包含已删除的 Mini 选项
+	a, tt := navigationTester60(t)
+	a.showIslandGroup60(2, 0)
+	a.interactionMoreOpen60 = true
+	a.Refresh()
+	tt.Frame()
+	if tt.HasText("Mini") {
+		t.Fatal("隐藏后显示仍残留已删除的 Mini 选项")
+	}
 }

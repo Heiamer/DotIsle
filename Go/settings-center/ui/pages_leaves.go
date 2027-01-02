@@ -1,8 +1,4 @@
-// The settings leaf pages (tabs 0..9), ported 1:1 from the Vello renderers:
-// views.rs fn settings (group rows), preferences_ui.rs (toggles/choices/range/
-// action/sound_section/extra), appearance.rs, background.rs, software_update.rs
-// and module_management.rs. Original theme only; layout constants, sizes, colors
-// and Chinese strings are copied verbatim from the Rust sources.
+// 控制中心设置叶子页与共享设置控件。
 package ui
 
 import (
@@ -12,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +47,8 @@ func (a *App) leafSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 		return a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "一句话提醒快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
 	case tabMessages60:
 		return a.messagePrefsBody60(p, x, y, w)
+	case tabFeedback60:
+		return a.feedback60Body(p, x, y, w)
 	}
 	return y
 }
@@ -61,14 +58,6 @@ func (a *App) leafSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 type leafToggleRow struct {
 	title, detail, key string
 	def                bool
-}
-
-// leafLead is the heading of a leaf's first section, which the Shell60 tab row already names.
-func (a *App) leafLead(p *Palette, title string, x, y, w float32) float32 {
-	if a.Shell60 {
-		return y
-	}
-	return leafHeading(p, title, x, y, w)
 }
 
 func leafHeading(p *Palette, title string, x, y, w float32) float32 {
@@ -148,18 +137,6 @@ func (a *App) leafRange(p *Palette, x, y, w float32, title, key string, def, min
 	value := min + (max-min)*leafSliderFrac(key, committed, min, max)
 	return rangeRow60(&t, x, y, w, title, fmt.Sprintf("%.0f %s", value, unit), func(x, y, w float32) {
 		leafSettingsSlider(p, title, key, x, y, w, min, max, committed, onCommit)
-	})
-}
-
-// leafTrailingLabel right-aligns one line inside a max-width box (trailing_label).
-func leafTrailingLabel(text string, right, y, size float32, rgb uint32, bold bool, maxw float32) {
-	e := ui.Box().Style(style.Position(style.Absolute), style.Left(right-maxw), style.Top(y), style.Width(maxw), style.Height(LineHeight(size)), style.Justify(style.End), style.Align(style.Start))
-	e.Children(func() {
-		t := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true))
-		if bold {
-			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-			t.Style(style.FontWeight(500))
-		}
 	})
 }
 
@@ -429,155 +406,6 @@ func leafStr(v any, def string) string {
 	return def
 }
 
-// ---- tab 0 · 控制中心外观 (theme_options + background.rs + appearance.rs) -------------
-
-// backgroundSettingsBody is background.rs settings: the panel is 132 when empty and
-// 488 once a picture is loaded. Original renders slot 0 (themes.rs background_slot).
-func (a *App) backgroundSettingsBody(p *Palette, x, y, w float32) float32 {
-	// Shell60 paints an opaque canvas and never calls paintBackground; hide this
-	// dead wallpaper panel while keeping prefs.Backgrounds deserializable.
-	if a.Shell60 {
-		return y
-	}
-	s := &p.Scheme
-	const slot = 0
-	if slot >= len(a.Prefs.Backgrounds) {
-		return y
-	}
-	bg := &a.Prefs.Backgrounds[slot]
-	loaded := bg.Path != ""
-	height := float32(488)
-	if !loaded {
-		height = 132
-	}
-	settingCard(x, y, w, height, s.Container)
-	Label("自定义图片背景", x+24, y+16, 14, s.OnSurface, true, w-380)
-	Label("仅用于「默认」 · 支持 PNG / JPEG / BMP", x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
-	// Action::BackgroundPick: native file dialog, then the Rust import flow
-	// (copy into Data/Backgrounds, set path+enabled, persist preferences.json).
-	pickLabel := "选择图片"
-	if loaded {
-		pickLabel = "更换图片"
-	}
-	Button(p, "更换背景图片", x+w-300, y+20, 140, 44, pickLabel, "folder", false, true, func() {
-		a.pickBackgroundImage()
-	})
-	Button(p, "恢复默认背景", x+w-148, y+20, 124, 44, "恢复默认", "", true, loaded, func() {
-		a.Prefs.Backgrounds[slot] = prefs.Background{Opacity: 0.3, Brightness: 1, Mode: "Cover"}
-		a.savePrefs()
-	})
-	// background.rs shows Cache::error in the status slot, in the error color, and
-	// keeps the hint otherwise.
-	status, statusColor := "选择自己的图片，预览后调整透明度、明暗与磨砂度", s.OnSurfaceVariant
-	if _, errMsg := a.wallpaper(); errMsg != "" {
-		status, statusColor = errMsg, s.Error
-	} else if loaded {
-		status = "图片已保存在本机，切换主题后仍会保留"
-	}
-	Label(status, x+24, y+90, 12, statusColor, false, w-48)
-	if !loaded {
-		return y + 148
-	}
-	ToggleRow(p, "使用图片背景", x+24, y+120, w-48, "使用图片背景", "关闭后保留图片与参数", bg.Enabled, func() {
-		bg.Enabled = !bg.Enabled
-		a.savePrefs()
-	})
-	// BackgroundMode: Cover / Contain chips.
-	cw := (w - 56) / 2
-	Chip(p, "背景填满", x+24, y+200, cw, 40, "填满 · 居中裁切", bg.Mode != "Contain", func() {
-		bg.Mode = "Cover"
-		a.savePrefs()
-	})
-	Chip(p, "背景适应", x+24+cw+8, y+200, cw, 40, "适应 · 完整显示", bg.Mode == "Contain", func() {
-		bg.Mode = "Contain"
-		a.savePrefs()
-	})
-	// Three preview sliders; commits write the local slot (background_value).
-	type leafBgRow struct {
-		title, key string
-		v, max     float64
-		unit       string
-	}
-	rows := [3]leafBgRow{
-		{"图片透明度", "BackgroundOpacity", bg.Opacity * 100, 100, "%"},
-		{"图片明暗", "BackgroundBrightness", bg.Brightness * 100, 200, "%"},
-		{"图片磨砂度", "BackgroundBlur", bg.Blur, 40, ""},
-	}
-	for i, row := range rows {
-		yy := y + 256 + float32(i)*72
-		v := row.max * leafSliderFrac(row.key, row.v, 0, row.max)
-		Label(row.title, x+24, yy, 14, s.OnSurface, false, w-200)
-		leafTrailingLabel(fmt.Sprintf("%.0f%s", v, row.unit), x+w-24, yy, 12, s.OnSurfaceVariant, false, 88)
-		leafSettingsSlider(p, row.title, row.key, x+24, yy+30, w-48, 0, row.max, row.v, func(out float64) {
-			b := &a.Prefs.Backgrounds[slot]
-			switch row.key {
-			case "BackgroundOpacity":
-				b.Opacity = clamp01(out / 100)
-			case "BackgroundBrightness":
-				b.Brightness = out / 100
-				if b.Brightness > 2 {
-					b.Brightness = 2
-				}
-			case "BackgroundBlur":
-				b.Blur = out
-				if b.Blur > 40 {
-					b.Blur = 40
-				}
-			}
-			a.savePrefs()
-		})
-	}
-	return y + 504
-}
-
-// appearanceColorsBody is appearance.rs render (Original branch).
-func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	y = leafChoices(p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
-		a.leafString("SettingsTheme", "System"), func(value string) {
-			before := a.Prefs
-			a.Prefs.ThemeMode = value
-			a.Prefs.Dark = value == "Dark"
-			if !a.savePrefs() {
-				a.Prefs = before
-				return
-			}
-			a.pushNative("SettingsTheme", value)
-		})
-	settingCard(x, y, w, 164, s.Container)
-	contrast := a.leafBool("DynamicColorHighContrast", false)
-	ToggleRow(p, "增强颜色对比", x+24, y+8, w-48, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() {
-		a.pushNative("DynamicColorHighContrast", !contrast)
-	})
-	animationOn := !a.reducedMotion()
-	ToggleRow(p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
-		before := a.Prefs
-		a.Prefs.ReducedMotion = animationOn
-		if !a.savePrefs() {
-			a.Prefs = before
-			return
-		}
-		a.pushNative("Animation", !animationOn)
-	})
-	y += 180
-	Label("控制中心配色独立于专辑封面与系统强调色。", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
-	return y + 30
-}
-
-// artworkSeed reports whether a valid cover colour is available (m.artwork seed).
-func (a *App) artworkSeed() float64 {
-	if v, ok := stateFloat(a.State, "artworkSeed"); ok {
-		return v
-	}
-	// The Go snapshot carries the cover preview path instead of the decoded seed.
-	if preview, ok := a.State["musicPreview"].(map[string]any); ok {
-		if path, _ := preview["coverPath"].(string); path != "" {
-			return 1
-		}
-	}
-	return 0
-}
-
 // ---- tab 1 · 歌词与本地文件 (views.rs group + extra tab 1) -----------------------------
 
 func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
@@ -585,26 +413,19 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 	y = leafHeading(p, "聆听偏好", x, y, w)
 	rows := [][2]string{
 		{"显示翻译", "Translation"},
-		{"逐字高亮", "WordHighlight"},
 		{"在线歌曲补全", "OnlineSongInfo"},
 	}
-	details := [3]string{
+	details := [2]string{
 		"有译文时在当前歌词下方显示",
-		"歌词随歌曲进度渐次点亮",
 		"使用现有音乐服务补全歌曲信息和歌词",
 	}
-	stored := [3]*bool{&a.Prefs.Translation, &a.Prefs.WordHighlight, &a.Prefs.Online}
+	stored := [2]*bool{&a.Prefs.Translation, &a.Prefs.Online}
 	count := len(rows)
-	if a.Shell60 {
-		count-- // Word highlight is switched beside its preview on the island page.
-	}
+
 	settingCard(x, y, w, float32(count)*settingToggleH, s.Container)
 	line := 0
 	for i, row := range rows {
 		key := row[1]
-		if a.Shell60 && key == "WordHighlight" {
-			continue
-		}
 		on := a.leafBool(key, *stored[i])
 		top := y + float32(line)*settingToggleH
 		if line > 0 {
@@ -622,13 +443,13 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		})
 	}
 	y += float32(count)*settingToggleH + themes.CardGap60
-	if a.Shell60 {
-		y = a.leafToggles(p, x, y, w, []leafToggleRow{
-			{"收起时显示翻译", "在胶囊的原文下方显示译文。", "CompactTranslation", true},
-			{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
-			{"显示译按钮", "在展开卡片的歌词旁显示语言切换按钮。", "TranslationButton", true},
-		})
-	}
+
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
+		{"收起时显示翻译", "在胶囊的原文下方显示译文。", "CompactTranslation", true},
+		{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
+		{"显示译按钮", "在展开卡片的歌词旁显示语言切换按钮。", "TranslationButton", true},
+	})
+
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
 	settingCard(x, y, w, 62, s.Container)
@@ -661,54 +482,93 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		}
 		y += h + 16
 	}
-	if a.Shell60 {
-		return y
-	}
-	// preferences_ui.rs extra(tab 1): Action::IslandSettings(4) → tab 132.
-	y = leafAction(p, x, y, w, "播放器与歌词来源", "管理播放器排除列表、在线补全与同步偏移。", "播放器与同步", func() {
-		a.openSettings(132)
-	})
+
 	return y
+
 }
 
 // ---- tab 2 · 应用通知与历史 (preferences_ui.rs extra tab 2) -----------------------------
 
 func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
-	y = a.leafLead(p, "应用通知", x, y, w)
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"验证码灵动岛", "识别通知中的验证码，点击即可复制；遵循应用筛选和暂停设置。", "VerificationCodeEnabled", true},
-		{"接收应用通知", "在灵动岛显示 Windows 通知。", "NotificationsEnabled", true},
+
+	t := theme60(p)
+	const pad = themes.CardPad60
+	inner := w - 2*pad
+
+	// 卡片 1：核心通知接收（4 项紧凑合一卡）
+	coreRows := []leafToggleRow{
+		{"验证码灵动岛", "识别通知中的验证码，点击即可复制。", "VerificationCodeEnabled", true},
+		{"接收应用通知", "在灵动岛显示 Windows 系统通知。", "NotificationsEnabled", true},
 		{"暂停通知", "暂时暂停应用通知与到期提醒。", "PauseNotifications", false},
-		{"点击通知打开应用", "点击通知正文时打开来源。", "NotificationClickOpenApp", true},
-		{"只接收允许列表", "开启后仅接收列表中的应用。", "NotificationWhitelistEnabled", false},
-		{"屏蔽指定应用", "开启后忽略屏蔽列表中的应用。", "NotificationBlacklistEnabled", false},
-	})
-	y = a.leafEditRow(p, x, y, w, "NotificationAllowedApps",
-		"通知允许列表", "应用标识用分号分隔。", "编辑列表", "通知允许列表 · 分号分隔")
-	y = a.leafEditRow(p, x, y, w, "NotificationBlockedApps",
-		"通知屏蔽列表", "应用标识用分号分隔。", "编辑列表", "通知屏蔽列表 · 分号分隔")
-	y = leafAction(p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
-		a.command("notificationPreview", nil)
-	})
-	y = leafHeading(p, "通知记录", x, y, w)
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"保留通知历史", "仅保留点屿实际接收的记录。", "NotificationHistoryEnabled", true},
-	})
-	y = a.leafRange(p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
-		a.pushNative("NotificationHistoryDays", int(v))
-	})
-	if a.Shell60 {
-		t := theme60(p)
-		limits := [][2]string{{"40 条", "40"}, {"80 条", "80"}, {"120 条", "120"}, {"200 条", "200"}}
-		card60(&t, x, y, w, generalChoiceH60(w, len(limits)), 0)
-		return generalChoice60(&t, x, y, w, "收件箱保留", limits, strconv.Itoa(int(a.leafFloat("NotificationInboxMaxItems", 80))), false, func(value string) {
-			n, _ := strconv.Atoi(value)
-			a.pushNative("NotificationInboxMaxItems", n)
-		}) + themes.CardGap60
+		{"点击通知打开应用", "点击通知正文时跳转到来源应用。", "NotificationClickOpenApp", true},
 	}
-	return leafAction(p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
-		a.navigate(PageNotifications)
+	card1H := float32(len(coreRows)) * themes.RowHeight56
+	card60(&t, x, y, w, card1H, themes.RadiusCard60)
+	cur := y
+	for i, row := range coreRows {
+		row := row
+		on := a.leafBool(row.key, row.def)
+		cur = SettingRow60(&t, x+pad, cur, inner, row.title, row.detail, i < len(coreRows)-1, func(rx, ry, rh float32) {
+			toggle60(&t, rx-36, ry+(rh-24)/2, on, func() { a.pushNative(row.key, !on) }).Label(row.key)
+		})
+	}
+	y += card1H + themes.CardGap60
+
+	// 卡片 2：通知历史与容量（3 项合一卡）
+	histOn := a.leafBool("NotificationHistoryEnabled", true)
+	limits := [][2]string{{"40 条", "40"}, {"80 条", "80"}, {"120 条", "120"}, {"200 条", "200"}}
+	choiceH := generalChoiceH60(w, len(limits))
+	card2H := themes.RowHeight56 + choiceH
+	if histOn {
+		card2H += themes.RowHeight56
+	}
+	card60(&t, x, y, w, card2H, themes.RadiusCard60)
+	cur = SettingRow60(&t, x+pad, y, inner, "保留通知历史", "仅保留点屿实际接收的通知记录。", true, func(rx, ry, rh float32) {
+		toggle60(&t, rx-36, ry+(rh-24)/2, histOn, func() { a.pushNative("NotificationHistoryEnabled", !histOn) }).Label("NotificationHistoryEnabled")
 	})
+	if histOn {
+		committed := a.leafFloat("NotificationHistoryDays", 7)
+		days := 1 + 29*leafSliderFrac("NotificationHistoryDays", committed, 1, 30)
+		rangeLine60(&t, x, cur, w, "历史保留时间", fmt.Sprintf("%.0f 天", days), func(sx, sy, sw float32) {
+			leafSettingsSlider(p, "历史保留时间", "NotificationHistoryDays", sx, sy, sw, 1, 30, committed, func(v float64) {
+				a.pushNative("NotificationHistoryDays", int(v))
+			})
+		})
+		cur += themes.RowHeight56
+		rule60(&t, x+pad, cur, inner)
+	}
+	generalChoice60(&t, x, cur, w, "收件箱保留", limits, strconv.Itoa(int(a.leafFloat("NotificationInboxMaxItems", 80))), false, func(value string) {
+		n, _ := strconv.Atoi(value)
+		a.pushNative("NotificationInboxMaxItems", n)
+	})
+	y += card2H + themes.CardGap60
+
+	// 折叠抽屉：应用筛选、黑白名单与通知预览（默认收起，外置编辑打开时自动展开）
+	filterOpen := a.notifFilterOpen60 || leafEditOpen["NotificationAllowedApps"] || leafEditOpen["NotificationBlockedApps"]
+	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
+	y = generalAction60(&t, x, y, w, "应用筛选与通知预览", "允许列表、屏蔽列表与本地横幅效果预览。", boolText(filterOpen, "收起筛选", "展开筛选"), ButtonKindSecondary, true, func() {
+		a.notifFilterOpen60 = !filterOpen
+		if !a.notifFilterOpen60 {
+			leafEditOpen["NotificationAllowedApps"] = false
+			leafEditOpen["NotificationBlockedApps"] = false
+		}
+		a.requestRebuild()
+	}) + themes.CardGap60
+	if filterOpen {
+		y = a.leafToggles(p, x, y, w, []leafToggleRow{
+			{"只接收允许列表", "开启后仅接收列表中的应用。", "NotificationWhitelistEnabled", false},
+			{"屏蔽指定应用", "开启后忽略屏蔽列表中的应用。", "NotificationBlacklistEnabled", false},
+		})
+		y = a.leafEditRow(p, x, y, w, "NotificationAllowedApps",
+			"通知允许列表", "应用标识用分号分隔。", "编辑列表", "通知允许列表 · 分号分隔")
+		y = a.leafEditRow(p, x, y, w, "NotificationBlockedApps",
+			"通知屏蔽列表", "应用标识用分号分隔。", "编辑列表", "通知屏蔽列表 · 分号分隔")
+		y = leafAction(p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
+			a.command("notificationPreview", nil)
+		})
+	}
+	return y
+
 }
 
 // ---- tab 13 · 消息聚合 ----------------------------------------------------------------
@@ -781,108 +641,72 @@ func leafUpdateStatus(phase string) string {
 // ---- tab 4 · 启动、窗口与字体 (preferences_ui.rs extra tab 4) ---------------------------
 
 func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
-	setTheme := func(value string) {
-		before := a.Prefs
-		a.Prefs.ThemeMode = value
-		a.Prefs.Dark = value == "Dark"
-		if !a.savePrefs() {
-			a.Prefs = before
-			return
-		}
-		a.pushNative("SettingsTheme", value)
-	}
-	if a.Shell60 {
-		return a.generalWindow60(p, x, y, w)
-	}
-	s := &p.Scheme
-	y = leafHeading(p, "启动与窗口", x, y, w)
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
-		{"设置开场动画", "全屏字符矩阵解码拼字并变身 Rossela 字标，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
-	})
-	y = leafHeading(p, "天气与日常", x, y, w)
-	y = leafAction(p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
-		a.cityPromptAsked = true
-		a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
-		a.Refresh()
-	})
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"降水与降雪提醒", "提前约两小时提醒预计降水时段，精度随小时或三小时来源而定。", "WeatherAlertsEnabled", true},
-	})
-	y = leafAction(p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
-	y = leafChoices(p, x, y, w, "控制中心打开页面", [][2]string{
-		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
-		{"待办", "todos"}, {"设置", "settings"},
-	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
-		a.pushNative("ControlCenterStartPage", value)
-	})
-	y = leafChoices(p, x, y, w, "界面主题", [][2]string{
-		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
-	}, a.leafString("SettingsTheme", "System"), setTheme)
-	y = leafHeading(p, "快速提醒", x, y, w)
-	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
-	// quickReminderCommit); the dialog flow lands before this button can work.
-	Button(p, "快速提醒", x, y, 180, 44, "一句话创建提醒", "add", false, true, func() {
-		a.showQuickReminder = true
-	})
-	y += 64
-	hotkey := a.leafString("QuickReminderHotkey", "")
-	hotkeyDetail := hotkey
-	if hotkeyDetail == "" {
-		hotkeyDetail = "尚未设置"
-	}
-	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey",
-		"全局快捷键", hotkeyDetail, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	y = leafAction(p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
-		a.command("resetAppearance", nil)
-	})
-	y = leafHeading(p, "字体", x, y, w)
-	family := a.leafString("IslandFontFamily", "")
-	if family == "" {
-		family = "默认字体"
-	}
-	// The font scope panel (132): scope chips write the local FontScope preference.
-	settingCard(x, y, w, 132, s.Container)
-	Label("字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-	Label(fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
-	Button(p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
-		a.openFontPicker()
-	})
-	scopeCw := (w - 48 - 16) / 3
-	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
-		value := opt[1]
-		Chip(p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
-			a.Prefs.FontScope == value, func() {
-				a.Prefs.FontScope = value
-				a.savePrefs()
-			})
-	}
-	Label("换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
-	y += 148
-	y = a.backupSettingsSection(p, x, y, w)
-	return y
+	return a.generalWindow60(p, x, y, w)
 }
 
 // ---- tab 5 · 设备连接提醒 (preferences_ui.rs extra tab 5) -------------------------------
 
 func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
-	y = a.leafLead(p, "设备连接", x, y, w)
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
-		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
-		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
-		{"手柄连接", "XInput 与 HID 手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
-		{"鼠标连接", "休眠唤醒可能重复连接，原版默认关闭。", "MouseConnectionRemindersEnabled", false},
-		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
-		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
-	})
-	y = leafAction(p, x, y, w, "设备提醒预览", "显示本地耳机连接示例。", "预览设备", func() {
+
+	t := theme60(p)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	inner := w - 2*pad
+	masterOn := a.leafBool("DeviceRemindersEnabled", true)
+	disconnOn := a.leafBool("DeviceDisconnectRemindersEnabled", true)
+	devKinds := []leafToggleRow{
+		{"耳机", "有线与蓝牙耳机", "HeadphoneConnectionRemindersEnabled", true},
+		{"音响", "音响或扬声器", "SpeakerConnectionRemindersEnabled", true},
+		{"手柄", "XInput 与 HID 手柄", "GamepadConnectionRemindersEnabled", true},
+		{"鼠标", "休眠唤醒可能重复连接", "MouseConnectionRemindersEnabled", false},
+		{"键盘", "休眠唤醒可能重复连接", "KeyboardConnectionRemindersEnabled", false},
+	}
+	rows := 1
+	if masterOn {
+		rows = 3
+	}
+	cardH := float32(rows)*rowH + 46
+	card60(&t, x, y, w, cardH, themes.RadiusCard60)
+	cur := cardHead60(&t, "bluetooth", "设备连接提醒", x, y, w)
+	Button60(&t, "设备提醒预览", x+w-pad-88, y+8, 88, 30, "预览设备", "", ButtonKindSecondary, true, func() {
 		a.command("devicePreview", map[string]any{"kind": "headphones", "connected": true})
+	}).Label("设备提醒预览")
+	cur = SettingRow60(&t, x+pad, cur, inner, "设备连接提醒", "识别外设接入与移除并在灵动岛弹出提示。", masterOn, func(rx, ry, rh float32) {
+		toggle60(&t, rx-36, ry+(rh-24)/2, masterOn, func() { a.pushNative("DeviceRemindersEnabled", !masterOn) }).Label("DeviceRemindersEnabled")
 	})
-	y = leafAction(p, x, y, w, "系统状态提示", "大小写、小键盘、麦克风和触控板状态。", "前往设置", func() {
-		a.openSettingsSearchMatch(130)
-	})
-	return y
+	if masterOn {
+		var active []string
+		for _, dk := range devKinds {
+			if a.leafBool(dk.key, dk.def) {
+				active = append(active, dk.title)
+			}
+		}
+		summary := "未选择设备"
+		if len(active) > 0 {
+			summary = strings.Join(active, " · ")
+		}
+		const pickerW float32 = 200
+		label60("提醒设备类型", x+pad, cur+8, 14, t.text, 500, inner-pickerW-16)
+		label60("点击下拉勾选需要提醒连接的外设", x+pad, cur+30, 12, t.secondary, 400, inner-pickerW-16)
+		a.popoverMenu60("devices-kind-picker", summary, "提醒设备类型", func(menu *ui.Menu) {
+			for _, dk := range devKinds {
+				dk := dk
+				on := a.leafBool(dk.key, dk.def)
+				menu.Item(dk.title + "（" + dk.detail + "）").Checked(on).OnClick(func() {
+					a.pushNative(dk.key, !on)
+				})
+			}
+		}).Style(
+			style.Position(style.Absolute), style.Left(x+w-pad-pickerW), style.Top(cur+13),
+			style.Width(pickerW), style.Height(30),
+		)
+		cur += rowH
+		rule60(&t, x+pad, cur, inner)
+		SettingRow60(&t, x+pad, cur, inner, "设备断开提醒", "移除设备时也显示提醒。", false, func(rx, ry, rh float32) {
+			toggle60(&t, rx-36, ry+(rh-24)/2, disconnOn, func() { a.pushNative("DeviceDisconnectRemindersEnabled", !disconnOn) }).Label("DeviceDisconnectRemindersEnabled")
+		})
+	}
+	return y + cardH + themes.CardGap60
+
 }
 
 // ---- tab 6 · 提醒音效 (preferences_ui.rs extra tab 6 + sound_section) ------------------
@@ -920,12 +744,6 @@ func leafDefaultCue(prefix string) string {
 var leafSoundOpen = [4]bool{}
 
 func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	Label("12 款原创短音 · 柔和起落、统一音量", x, y+4, 13, s.OnSurfaceVariant, false, w-210)
-	Button(p, "恢复推荐音色", x+w-120, y-2, 120, 32, "恢复推荐音色", "", true, true, func() {
-		a.command("resetBuiltinSounds", nil)
-	})
-	y += 44
 	sections := [4]struct {
 		index   int
 		title   string
@@ -945,161 +763,117 @@ func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 		{3, "计时器", "Timer", "TimerSoundEnabled", "TimerSound",
 			"TimerVolume", "TimerSoundPath", 55},
 	}
+
+	t := theme60(p)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	inner := w - 2*pad
+	// 统一单卡 4 行：每行直接提供 12 款原创音色下拉 + 试听 + 音量调节开关，告别 700px 巨型单选表
+	cardH := 46 + float32(len(sections))*rowH
+	card60(&t, x, y, w, cardH, themes.RadiusCard60)
+	cur := cardHead60(&t, "volume_up", "提示音色（12 款原创短音）", x, y, w)
+	Button60(&t, "恢复推荐音色", x+w-pad-104, y+8, 104, 30, "恢复推荐音色", "", ButtonKindSecondary, true, func() {
+		a.command("resetBuiltinSounds", nil)
+	}).Label("恢复推荐音色")
+	for i, sec := range sections {
+		sec := sec
+		if i > 0 {
+			rule60(&t, x+pad, cur, inner)
+		}
+		en := a.leafBool(sec.enabled, true)
+		current := a.leafString(sec.kind, leafDefaultCue(sec.prefix))
+		customPath := a.leafString(sec.path, "")
+		custom := customPath != "" && a.leafString(sec.prefix+"SoundSource", "") != "Builtin"
+		cueName := leafSoundCues[0][1]
+		for _, cue := range leafSoundCues {
+			if cue[0] == current {
+				cueName = cue[1]
+				break
+			}
+		}
+		if custom {
+			cueName = "自定义 WAV"
+		}
+		volNow := int(math.Round(a.leafFloat(sec.volume, sec.level)))
+		sub := fmt.Sprintf("%s · 音量 %d%%", cueName, volNow)
+		if !en {
+			sub = "已关闭"
+		}
+		previewCmd := "soundPreview"
+		if sec.prefix == "Device" {
+			previewCmd = "deviceSoundPreview"
+		}
+		previewVal := func(kindID string) map[string]any {
+			v := map[string]any{"category": sec.prefix, "todo": sec.prefix == "Todo"}
+			if kindID != "" {
+				v["kind"] = kindID
+			}
+			return v
+		}
+
+		// 右侧控件（从右到左）：开关(36) | 细节(52) | 试听(52) | 音色下拉(118)
+		rx := x + w - pad
+		toggle60(&t, rx-36, cur+(rowH-24)/2, en, func() {
+			a.pushNative(sec.enabled, !en)
+		}).Label(sec.enabled)
+		rx -= 44
+		Button60(&t, "sound-detail-"+sec.prefix, rx-52, cur+(rowH-30)/2, 52, 30, boolText(leafSoundOpen[sec.index], "收起", "音量"), "", ButtonKindText, true, func() {
+			leafSoundOpen[sec.index] = !leafSoundOpen[sec.index]
+			a.requestRebuild()
+		}).Label("切换" + sec.title)
+		rx -= 58
+		Button60(&t, "试听"+sec.title, rx-52, cur+(rowH-30)/2, 52, 30, "试听", "", ButtonKindSecondary, true, func() {
+			a.command(previewCmd, previewVal(""))
+		}).Label("试听" + sec.title)
+		rx -= 60
+		const pickerW float32 = 116
+		a.popoverMenu60("sound-cue-"+sec.prefix, cueName, sec.title+"音色", func(menu *ui.Menu) {
+			for _, cue := range leafSoundCues {
+				cue := cue
+				menu.Item(cue[1] + " · " + cue[2]).Checked(!custom && current == cue[0]).OnClick(func() {
+					a.command("soundSelect", map[string]any{"category": sec.prefix, "source": "Builtin", "kind": cue[0]})
+				})
+			}
+			if customPath != "" {
+				menu.Separator()
+				menu.Item("使用自定义 WAV").Checked(custom).OnClick(func() {
+					a.command("soundSelect", map[string]any{"category": sec.prefix, "source": "Custom"})
+				})
+			}
+		}).Style(
+			style.Position(style.Absolute), style.Left(rx-pickerW), style.Top(cur+(rowH-30)/2),
+			style.Width(pickerW), style.Height(30),
+		)
+		textW := max(80, (rx-pickerW)-(x+pad)-12)
+		label60(sec.title, x+pad, cur+8, 14, t.text, 500, textW)
+		label60(sub, x+pad, cur+30, 12, t.secondary, 400, textW)
+		cur += rowH
+	}
+	y += cardH + themes.CardGap60
+
+	// 展开任意一项「音量」时，在下方紧凑展示该项的音量滑块与自定义 WAV 路径
 	for _, sec := range sections {
-		y = a.soundSection(p, x, y, w, sec.index, sec.title, sec.prefix,
-			sec.enabled, sec.kind, sec.volume, sec.path, sec.level)
+		if !leafSoundOpen[sec.index] {
+			continue
+		}
+		sec := sec
+		y = a.leafRange(p, x, y, w, sec.title+"音量", sec.volume, sec.level, 0, 100, "%", func(v float64) {
+			a.pushNative(sec.volume, int(v))
+		})
+		customPath := a.leafString(sec.path, "")
+		wavDetail := customPath
+		if wavDetail == "" {
+			wavDetail = "本地 PCM WAV · 可选"
+		}
+		y = a.leafEditRow(p, x, y, w, sec.path, sec.title+"自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
 	}
 	return y
-}
 
-// soundSection is preferences_ui.rs sound_section verbatim: 76px header, enabled
-// toggle, the 12-cue radio list, the volume range and the custom WAV editor.
-func (a *App) soundSection(p *Palette, x, y, w float32, index int,
-	title, prefix, enabled, kind, volume, path string, level float64) float32 {
-	s := &p.Scheme
-	open := leafSoundOpen[index]
-	current := a.leafString(kind, leafDefaultCue(prefix))
-	customPath := a.leafString(path, "")
-	custom := customPath != "" && a.leafString(prefix+"SoundSource", "") != "Builtin"
-	cueName := leafSoundCues[0][1]
-	for _, cue := range leafSoundCues {
-		if cue[0] == current {
-			cueName = cue[1]
-			break
-		}
-	}
-	previewCommand := "soundPreview"
-	if prefix == "Device" {
-		previewCommand = "deviceSoundPreview"
-	}
-	previewValue := func(kindID string) map[string]any {
-		value := map[string]any{"category": prefix, "todo": prefix == "Todo"}
-		if kindID != "" {
-			value["kind"] = kindID
-		}
-		return value
-	}
-	ink := s.OnSurface
-	if open {
-		ink = s.OnSecondaryContainer
-	}
-	// Header: panel + hit area + title + detail + expand hint + preview button.
-	settingCard(x, y, w, 76, func() uint32 {
-		if open {
-			return s.SecondaryContainer
-		}
-		return s.Container
-	}())
-	headerHit := ui.ButtonBase().Key(fmt.Sprintf("sound-section-%d", index)).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
-	hoverLayer(&headerHit, style.Transparent, ink, true)
-	headerHit.OnClick(func() {
-		leafSoundOpen[index] = !leafSoundOpen[index]
-		a.requestRebuild()
-	})
-	Label(title, x+24, y+14, 14, ink, true, w-250)
-	volumeNow := math.Round(a.leafFloat(volume, level))
-	Label(fmt.Sprintf("%s · %d%%", func() string {
-		if custom {
-			return "自定义 WAV"
-		}
-		return cueName
-	}(), int(volumeNow)), x+24, y+40, 12, ink, false, w-250)
-	expand := "展开 ∨"
-	if open {
-		expand = "收起 ∧"
-	}
-	Label(expand, x+w-150, y+29, 12, ink, false, 50)
-	Button(p, "试听"+title, x+w-86, y+22, 68, 32, "试听", "", true, true, func() {
-		a.command(previewCommand, previewValue(""))
-	})
-	y += 88
-	if !open {
-		return y + 12
-	}
-	// 启用提示音 toggle.
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"启用提示音", "温和提醒，不改变其他应用或系统音量。", enabled, true},
-	})
-	// The 12-cue list: 12*56+16 panel with 52px rows and the radio circles.
-	listH := float32(len(leafSoundCues))*56 + 16
-	settingCard(x, y, w, listH, s.Container)
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	for i, cue := range leafSoundCues {
-		rowY := y + 8 + float32(i)*56
-		selected := !custom && current == cue[0]
-		rowInk := s.OnSurface
-		if selected {
-			rowInk = s.OnSecondaryContainer
-			// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Background(Col(s.SecondaryContainer)))
-		}
-		cueID := cue[0]
-		// The hit layer spans the row like the selected background; the 试听 button
-		// is built after it, so it stays on top and keeps its own click target.
-		// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		rowHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Cursor(style.CursorPointer)).Label("选择音色" + cue[1])
-		hoverLayer(&rowHit, style.Transparent, rowInk, true)
-		rowHit.OnClick(func() {
-			a.command("soundSelect", map[string]any{"category": prefix, "source": "Builtin", "kind": cueID})
-		})
-		// Radio: outer 9px ring, inner 4px dot when selected else 7px container.
-		radioY := rowY + 26
-		// TODO(mygo 1.0): .Top(radioY - 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(func() style.Color { if selected { return Col(s.Primary) }; return Col(s.Outline) }()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+32-9), style.Top(radioY-9), style.Width(18), style.Height(18), style.Radius(9), style.Background(func() style.Color {
-			if selected {
-				return Col(s.Primary)
-			}
-			return Col(s.Outline)
-		}()))
-		innerR := float32(7)
-		innerRGB := s.Container
-		if selected {
-			innerR = 4
-			innerRGB = s.OnPrimary
-		}
-		// TODO(mygo 1.0): .Top(radioY - innerR) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(innerRGB)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+32-innerR), style.Top(radioY-innerR), style.Width(2*innerR), style.Height(2*innerR), style.Radius(innerR), style.Background(Col(innerRGB)))
-		Label(cue[1], x+54, rowY+7, 14, rowInk, true, w-200)
-		Label(cue[2], x+54, rowY+29, 11, rowInk, false, w-200)
-		Button(p, "试听音色"+cue[1], x+w-92, rowY+7, 68, 38, "试听", "", true, true, func() {
-			a.command(previewCommand, previewValue(cueID))
-		})
-	}
-	y += listH + 16
-	// 音量 range.
-	y = a.leafRange(p, x, y, w, "音量", volume, level, 0, 100, "%", func(v float64) {
-		a.pushNative(volume, int(v))
-	})
-	// 自定义 WAV editor (Action::EditSetting on the path key).
-	wavDetail := customPath
-	if wavDetail == "" {
-		wavDetail = "本地 PCM WAV · 可选"
-	}
-	y = a.leafEditRow(p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
-	if customPath != "" {
-		Button(p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
-			a.command("soundSelect", map[string]any{"category": prefix, "source": "Custom"})
-		})
-		y += 56
-	}
-	return y + 12
-}
-
-func leafMinF(a, b float32) float32 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // ---- tab 7 · 按应用提醒 (preferences_ui.rs extra tab 7) ---------------------------------
 
 func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = a.leafLead(p, "按应用提醒", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"进入应用时提醒", "进入指定应用时显示预设提醒。", "AppEntryRemindersEnabled", false},
 		{"前台使用时长提醒", "按每天累计前台使用时间提醒。", "AppUsageRemindersEnabled", false},

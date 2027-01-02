@@ -5,7 +5,6 @@ import (
 	"sync"
 	"weak"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,6 +15,8 @@ type v1AppSignals struct {
 	rev          *ui.Signal[uint64]
 	pageSig      *ui.Signal[int]
 	springs      map[string]*appSpring
+	frameGen     uint64
+	segCounts    map[string]int
 	scrolls      map[string]*ui.ScrollState
 	scrollsReady bool
 	boolSigs     map[string]*ui.Signal[bool]
@@ -28,25 +29,45 @@ type v1AppSignals struct {
 	ptrInside    bool
 }
 
-// namedBoolSignal 返回按 App 实例持久化的 bool 信号，供 CrychicUI choice.Toggle / button.ThemeToggle 等组件使用。
-func (a *App) namedBoolSignal(key string, current bool) *ui.Signal[bool] {
+func (st *v1AppSignals) beginBuildFrame() {
+	st.frameGen++
+	if st.segCounts != nil {
+		clear(st.segCounts)
+	}
+}
+
+func (st *v1AppSignals) nextBuildSeq(prefix string) int {
+	if st.segCounts == nil {
+		st.segCounts = map[string]int{}
+	}
+	n := st.segCounts[prefix]
+	st.segCounts[prefix] = n + 1
+	return n
+}
+
+// menuOpenSignal 返回跨树重建持久化的弹出菜单开关信号，防止实时 IPC 刷新或动画帧重建视图时把用户刚点开的下拉菜单强制合上。
+func (a *App) menuOpenSignal(key string) *ui.Signal[bool] {
 	if a == nil {
-		return ui.NewSignal(current)
+		return ui.NewSignal(false)
 	}
 	st := a.signals()
 	if st.boolSigs == nil {
 		st.boolSigs = map[string]*ui.Signal[bool]{}
 	}
-	sig, ok := st.boolSigs[key]
+	fullKey := "menu-open:" + key
+	sig, ok := st.boolSigs[fullKey]
 	if !ok || sig == nil {
-		sig = ui.NewSignal(current)
-		st.boolSigs[key] = sig
-		return sig
-	}
-	if sig.Peek() != current {
-		sig.Set(current)
+		sig = ui.NewSignal(false)
+		st.boolSigs[fullKey] = sig
 	}
 	return sig
+}
+
+// popoverMenu60 创建带持久化开关状态的原生弹出下拉按钮，确保实时状态刷新期间菜单保持稳定不闪烁。
+func (a *App) popoverMenu60(key, text, label string, build func(*ui.Menu)) ui.Element {
+	return ui.PopoverMenuButton(text, build, ui.PopoverMenuButtonOptions{
+		Open: a.menuOpenSignal(key),
+	}).Key(key).Label(label)
 }
 
 // namedStringSignal 返回按 App 实例持久化的 string 信号，供 CrychicUI input.SearchInput 等组件使用。
@@ -118,8 +139,6 @@ func (a *App) InitScrollStates() {
 	for i := range a.Scroll {
 		a.Scroll[i] = *ui.NewScrollState()
 	}
-	a.settingsPanel.navScroll = *ui.NewScrollState()
-	a.settingsPanel.scroll = *ui.NewScrollState()
 	if a.updateNotes != nil && a.updateNotes.scroll == nil {
 		a.updateNotes.scroll = ui.NewScrollState()
 	}
@@ -211,6 +230,7 @@ func (a *App) viewDynamic(fn func()) func() {
 			_ = st.rev.Get()
 			prevApp := currentBuildApp
 			currentBuildApp = a
+			st.beginBuildFrame()
 			st.building = true
 			defer func() {
 				st.building = false
@@ -229,9 +249,6 @@ func (a *App) requestRebuild() {
 	}
 	if a.isCenterHidden() {
 		a.dirtyWhileHidden = true
-		return
-	}
-	if deckDragging || a.overview.dragging != "" || a.overview.pressed != "" {
 		return
 	}
 	st := a.signals()
@@ -268,18 +285,6 @@ func dialogBaseCompat(open *bool, onClose func(), fn func(backdrop, panel ui.Ele
 		}
 	})
 	ui.DialogBase(sig, fn)
-}
-
-func borderAttr(col s.Color) s.Attr {
-	return s.Of(s.BorderWidth(1), s.BorderColor(col))
-}
-
-func shadowAttr(x, y, blur float32, col s.Color) s.Attr {
-	return s.Shadow(s.BoxShadow{X: x, Y: y, Blur: blur, Color: col})
-}
-
-func insetShadowAttr(x, y, blur float32, col s.Color) s.Attr {
-	return s.Shadow(s.BoxShadow{X: x, Y: y, Blur: blur, Color: col, Inset: true})
 }
 
 // requestAnimFrame schedules a single next-frame rebuild via MyGo v1.0's ui.OnFrame.

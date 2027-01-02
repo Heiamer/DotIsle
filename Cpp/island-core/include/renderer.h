@@ -9,7 +9,7 @@
 #include "activity.h"
 
 namespace island {
-constexpr float canvasWidth = 840, canvasHeight = 310, top = 14;
+constexpr float canvasWidth = 1240, canvasHeight = 360, top = 14;
 constexpr float previewWidth = 560, layoutPadding = 20;
 struct Satellite {
     static constexpr float gap = 8, radius = 21;

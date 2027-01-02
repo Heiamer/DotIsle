@@ -100,23 +100,23 @@ func TestLayoutStripKeepsAllOptions(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	if a.persistentConfigSnapshot()["mode"] == "active_only" {
-		if err := tt.Click("在屏幕上显示小条"); err != nil {
+		if err := tt.Click("开启常驻模式"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
 	}
-	for _, label := range []string{"停留多久才打开", "减弱动画", "一行最多显示几个", "放音乐时自动缩短", "窗口最大化时变淡"} {
+	for _, label := range []string{"精简刘海胶囊", "桌面信息长条", "贴边隐身唤醒", "悬停触发延迟", "停靠位置", "窗口最大化时自动变淡", "播放音乐时自动收拢", "滚轮快速切换指标"} {
 		if !tt.HasText(label) {
-			t.Fatalf("strip option %q is gone", label)
+			t.Fatalf("persistent option %q is gone", label)
 		}
 	}
-	if err := tt.Click("一次只看一个"); err != nil {
+	if err := tt.Click("静息形态 桌面信息长条"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, label := range []string{"平时显示什么", "滚轮切换内容"} {
+	for _, label := range []string{"长条最多同屏显示", "已选显示项"} {
 		if !tt.HasText(label) {
-			t.Fatalf("pager option %q is gone", label)
+			t.Fatalf("strip option %q is gone", label)
 		}
 	}
 }
@@ -153,6 +153,9 @@ func TestLayoutEachOptionHasOneHome(t *testing.T) {
 	for _, section := range islandSections60 {
 		visit("island/"+section.name, func(a *App) {
 			a.islandBaseTab, a.islandAdvSubTab = section.base, section.sub
+			if section.base == 3 {
+				a.settings()["IslandColorSource"] = "Custom"
+			}
 			if section.base > 2 {
 				a.islandAdvSubTab = 1
 			}

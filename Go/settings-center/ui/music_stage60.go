@@ -69,6 +69,206 @@ func materialTitle60(key string) string {
 	return "曜黑哑光"
 }
 
+// trayPill60 在统一内嵌凹槽中渲染无边框静音选项，仅选中项亮起悬浮胶囊，消除满屏方框按钮堆砌。
+func trayPill60(t *tokens60, key, label, text string, x, y, w, h float32, selected, enabled bool, accent uint32, dot bool, onClick func()) *ui.Element {
+	if accent == 0 {
+		accent = t.blue
+	}
+	btn := ui.ButtonBase().Key("btn60-"+key).Label(label).AccessSelected(selected).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center),
+		s.Background(s.Transparent),
+	)
+	if selected {
+		bg := Col(t.controlSelected)
+		if t.dark {
+			bg = activeFill60(t)
+		}
+		btn.Style(s.Background(bg))
+		if t.highContrast {
+			btn.Style(s.BorderWidth(1), s.BorderColor(Col(accent)))
+		} else {
+			btn.Style(
+				s.BorderWidth(1), s.BorderColor(AlphaCol(accent, 0.28)),
+				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}),
+			)
+		}
+	}
+	if enabled {
+		btn.Style(s.Cursor(s.CursorPointer), s.Pressed(s.Scale(0.97)), poseOnlySnappy)
+		if !selected {
+			btn.Style(s.Hover(s.Background(hoverFill60(t))))
+		}
+		if onClick != nil {
+			btn.OnClick(wrapClick(onClick))
+		}
+	} else {
+		btn.Disabled(true).DimDisabled(false).Style(s.Cursor(s.CursorDefault))
+	}
+	ink, weight := t.secondary, 400
+	if !enabled {
+		ink = t.muted
+	} else if selected {
+		ink, weight = accent, 600
+	}
+	btn.Children(func() {
+		if dot {
+			dotCol := accent
+			if !selected && !enabled {
+				dotCol = t.muted
+			}
+			tw := textWidth60(text, 12.5)
+			startX := max(float32(6), (w-(tw+14))/2)
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(startX), s.Top((h-6)/2), s.Width(6), s.Height(6), s.Radius(3),
+				s.Background(Col(dotCol)),
+			).IgnoreInput(true)
+			label60(text, startX+11, (h-16)/2, 12.5, ink, weight, w-startX-14).IgnoreInput(true)
+			return
+		}
+		centered60(text, 0, 0, w, h, 12.5, ink, weight).IgnoreInput(true)
+	})
+	return &btn
+}
+
+// drawMiniBarGlyph60 在进度条样式小卡片内绘制各样式的真实微型图形预览。
+func drawMiniBarGlyph60(p *ui.Painter, r ui.Rect, styleKey string, fg, track s.Color) {
+	cy := r.Y + r.H/2
+	x0, x1 := r.X+4, r.X+r.W-4
+	span := max(float32(12), x1-x0)
+	split := x0 + span*0.58
+	switch styleKey {
+	case "Wavy":
+		var bgPath, fgPath ui.Path
+		const steps = 16
+		for i := 0; i <= steps; i++ {
+			u := float32(i) / steps
+			px := x0 + span*u
+			py := cy + float32(math.Sin(float64(u)*math.Pi*4))*2.4
+			if i == 0 {
+				bgPath.MoveTo(px, py)
+				fgPath.MoveTo(px, py)
+			} else {
+				bgPath.LineTo(px, py)
+				if px <= split {
+					fgPath.LineTo(px, py)
+				}
+			}
+		}
+		p.StrokePath(&bgPath, 1.8, track)
+		p.StrokePath(&fgPath, 2.0, fg)
+	case "Thin":
+		p.Fill(ui.Rect{X: x0, Y: cy - 1, W: span, H: 2}, track, 1)
+		p.Fill(ui.Rect{X: x0, Y: cy - 1, W: split - x0, H: 2}, fg, 1)
+	case "Thick":
+		p.Fill(ui.Rect{X: x0, Y: cy - 3.5, W: span, H: 7}, track, 3.5)
+		p.Fill(ui.Rect{X: x0, Y: cy - 3.5, W: split - x0, H: 7}, fg, 3.5)
+	case "Rounded":
+		p.Fill(ui.Rect{X: x0, Y: cy - 2.5, W: span, H: 5}, track, 2.5)
+		p.Fill(ui.Rect{X: x0, Y: cy - 2.5, W: split - x0, H: 5}, fg, 2.5)
+	case "Gradient":
+		p.Fill(ui.Rect{X: x0, Y: cy - 2, W: span, H: 4}, track, 2)
+		p.Fill(ui.Rect{X: x0, Y: cy - 2, W: (split - x0) * 0.55, H: 4}, fg.Alpha(0.55), 2)
+		p.Fill(ui.Rect{X: x0 + (split-x0)*0.35, Y: cy - 2, W: (split - x0) * 0.65, H: 4}, fg, 2)
+	case "Segmented":
+		const segs = 5
+		const gap float32 = 2.5
+		sw := (span - gap*float32(segs-1)) / segs
+		for i := 0; i < segs; i++ {
+			col := track
+			if i < 3 {
+				col = fg
+			}
+			p.Fill(ui.Rect{X: x0 + float32(i)*(sw+gap), Y: cy - 2, W: sw, H: 4}, col, 1.5)
+		}
+	case "Dots":
+		const dots = 6
+		step := span / float32(dots-1)
+		for i := 0; i < dots; i++ {
+			col := track
+			if i < 4 {
+				col = fg
+			}
+			p.Fill(ui.Rect{X: x0 + float32(i)*step - 2, Y: cy - 2, W: 4, H: 4}, col, 2)
+		}
+	default:
+		p.Fill(ui.Rect{X: x0, Y: cy - 1.75, W: span, H: 3.5}, track, 1.75)
+		p.Fill(ui.Rect{X: x0, Y: cy - 1.75, W: split - x0, H: 3.5}, fg, 1.75)
+	}
+}
+
+// drawMiniThumbGlyph60 在滑块样式芯片左侧绘制对应的微型形状符号，一眼可辨。
+func drawMiniThumbGlyph60(p *ui.Painter, r ui.Rect, thumbKey string, fg s.Color) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	switch thumbKey {
+	case "None":
+		var line ui.Path
+		line.MoveTo(cx-4, cy+4).LineTo(cx+4, cy-4)
+		p.StrokePath(&line, 1.5, fg.Alpha(0.6))
+	case "Pill":
+		p.Fill(ui.Rect{X: cx - 5, Y: cy - 2.6, W: 10, H: 5.2}, fg, 2.6)
+	case "Circle", "Default":
+		rad := float32(3.8)
+		if thumbKey == "Default" {
+			rad = 2.6
+		}
+		p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, fg, rad)
+	case "Square":
+		p.Fill(ui.Rect{X: cx - 3.6, Y: cy - 3.6, W: 7.2, H: 7.2}, fg, 1.5)
+	case "Diamond", "Gem":
+		var path ui.Path
+		rx, ry := float32(4.2), float32(4.2)
+		if thumbKey == "Gem" {
+			rx, ry = 3.6, 4.8
+		}
+		path.MoveTo(cx, cy-ry).LineTo(cx+rx, cy).LineTo(cx, cy+ry).LineTo(cx-rx, cy).Close()
+		p.FillPath(&path, fg)
+	case "Triangle":
+		var path ui.Path
+		path.MoveTo(cx, cy-4.2).LineTo(cx+4.2, cy+3.6).LineTo(cx-4.2, cy+3.6).Close()
+		p.FillPath(&path, fg)
+	case "Pentagon":
+		var path ui.Path
+		for i := 0; i < 5; i++ {
+			ang := -math.Pi/2 + float64(i)*2*math.Pi/5
+			px, py := cx+float32(math.Cos(ang))*4.3, cy+float32(math.Sin(ang))*4.3
+			if i == 0 {
+				path.MoveTo(px, py)
+			} else {
+				path.LineTo(px, py)
+			}
+		}
+		path.Close()
+		p.FillPath(&path, fg)
+	case "Heart":
+		p.Fill(ui.Rect{X: cx - 4.2, Y: cy - 3.4, W: 4.5, H: 4.5}, fg, 2.25)
+		p.Fill(ui.Rect{X: cx - 0.3, Y: cy - 3.4, W: 4.5, H: 4.5}, fg, 2.25)
+		var tri ui.Path
+		tri.MoveTo(cx-4.0, cy-0.5).LineTo(cx+4.0, cy-0.5).LineTo(cx, cy+4.2).Close()
+		p.FillPath(&tri, fg)
+	case "Clover", "Flower", "Clover8", "Cookie", "Cookie12":
+		petals := 4
+		if thumbKey == "Flower" {
+			petals = 5
+		} else if thumbKey == "Cookie" || thumbKey == "Clover8" || thumbKey == "Cookie12" {
+			petals = 6
+		}
+		for i := 0; i < petals; i++ {
+			ang := float64(i) * 2 * math.Pi / float64(petals)
+			px := cx + float32(math.Cos(ang))*2.3
+			py := cy + float32(math.Sin(ang))*2.3
+			p.Fill(ui.Rect{X: px - 2.0, Y: py - 2.0, W: 4.0, H: 4.0}, fg, 2.0)
+		}
+		p.Fill(ui.Rect{X: cx - 1.8, Y: cy - 1.8, W: 3.6, H: 3.6}, fg, 1.8)
+	case "Puffy":
+		p.Fill(ui.Rect{X: cx - 4.6, Y: cy - 1.2, W: 9.2, H: 4.6}, fg, 2.3)
+		p.Fill(ui.Rect{X: cx - 3.0, Y: cy - 3.8, W: 5.2, H: 5.2}, fg, 2.6)
+		p.Fill(ui.Rect{X: cx + 0.2, Y: cy - 2.6, W: 3.8, H: 3.8}, fg, 1.9)
+	default: // Clam 等
+		p.Fill(ui.Rect{X: cx - 4.4, Y: cy - 3.2, W: 8.8, H: 6.4}, fg, 3.2)
+	}
+}
+
 func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
 	m, live := &a.musicStage, a.Connected
 	native := a.islandString("LyricTransition", "Slide")
@@ -108,14 +308,19 @@ func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
 		}
 		a.requestRebuild()
 	}
-	cols, cell := chipGrid60(w, len(lineModeNames60))
+	const pad float32 = 3
+	innerW := w - pad*2
+	cols, cell := chipGrid60(innerW, len(lineModeNames60))
+	trayH := chipGridH60(innerW, len(lineModeNames60)) + pad*2
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(trayH),
+		s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)),
+	).IgnoreInput(true)
 	for i, name := range lineModeNames60 {
 		i := i
-		kind := ButtonKindInset
-		if i == selected {
-			kind = ButtonKindChipOn
-		}
-		Button60(t, "lyric-mode-"+lineModes60[i], x+float32(i%cols)*(cell+chipGap60), y+float32(i/cols)*chipPitch60, cell, chipH60, name, "", kind, true, func() { choose(i) }).AccessSelected(i == selected)
+		trayPill60(t, "lyric-mode-"+lineModes60[i], name, name,
+			x+pad+float32(i%cols)*(cell+chipGap60), y+pad+float32(i/cols)*chipPitch60, cell, chipH60,
+			i == selected, true, t.blue, false, func() { choose(i) })
 	}
 	return lineModes60[selected]
 }
@@ -262,83 +467,363 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 		m.plain = i == 0
 		a.requestRebuild()
 	})
-	return a.stageProgressStyles60(t, x, end+themes.CardGap60, w)
+	return end
 }
 
 var stageProgressThumbs = append(append([][2]string{{"无滑块", "None"}}, leafProgressThumbs...),
 	[2]string{"圆点", "Default"}, [2]string{"饼干", "Cookie"}, [2]string{"四叶", "Clover"}, [2]string{"八叶", "Clover8"},
 	[2]string{"宝石", "Gem"}, [2]string{"三角", "Triangle"}, [2]string{"五角", "Pentagon"}, [2]string{"十二叶", "Cookie12"})
 
-// stageProgressStyles60 updates the shared style fields used by native cards.
+// stageProgressStyles60 保留给独立设置面板调用，使用极简下拉选择器替代按钮墙。
 func (a *App) stageProgressStyles60(t *tokens60, x, y, w float32) float32 {
-	const pad float32 = 16
+	const pad float32 = themes.CardPad60
 	inner := w - 2*pad
-	height := 46 + 2*26 + chipGridH60(inner, len(musicBarStyles)) + chipGridH60(inner, len(stageProgressThumbs)) + 2*pad
-	card60(t, x, y, w, height, 0)
+	const height float32 = 46 + themes.RowHeight56 + 8
+	card60(t, x, y, w, height, themes.RadiusCard60)
 	top := cardHead60(t, "music_note", "播放进度样式", x, y, w)
 	canEdit := a.Connected || a.onCommand != nil
-	if a.Connected && a.Win != nil && !a.Win.IsMinimized() {
-		previewW := min(inner-148, float32(320))
-		if previewW >= 80 {
-			a.drawProgressPreview(&a.Palette, x+w-pad-previewW, y+9, previewW, a.islandBool("ProgressBarThumbEnabled", false))
-		}
-	} else if !canEdit {
-		hintW := min(inner-148, float32(280))
-		if hintW >= 120 {
-			rightLabel60("离线状态 · 连接灵动岛后可调整", x+w-pad-hintW, y+15, hintW, 12, t.muted, false)
-		}
-	}
-	chips := func(title, id string, top float32, options [][2]string, selected string, choose func(string)) float32 {
-		label60(title, x+pad, top, 13, t.secondary, 500, inner)
-		top += 26
-		cols, cell := chipGrid60(inner, len(options))
-		for i, opt := range options {
-			value := opt[1]
-			active := value == selected
-			kind := ButtonKindInset
-			if active {
-				kind = ButtonKindChipOn
-			}
-			btn := Button60(t, id+value, x+pad+float32(i%cols)*(cell+chipGap60), top+float32(i/cols)*chipPitch60, cell, chipH60, opt[0], "", kind, canEdit, func() { choose(value) }).Label(title + " " + opt[0]).AccessSelected(active)
-			if !canEdit {
-				btn.Tooltip("连接灵动岛后可切换" + title)
-			}
-		}
-		return top + chipGridH60(inner, len(options))
-	}
-	top = chips("进度条样式", "stage-bar-", top, musicBarStyles, a.islandString("ProgressBarStyle", "Normal"), func(value string) {
-		a.pushNative("ProgressBarStyle", value)
-	})
-	thumb := "None"
+	curBar := a.islandString("ProgressBarStyle", "Normal")
+	curThumb := "None"
 	if a.islandBool("ProgressBarThumbEnabled", false) {
-		thumb = a.islandString("ProgressBarThumb", "Pill")
+		curThumb = a.islandString("ProgressBarThumb", "Pill")
 	}
-	chips("滑块样式", "stage-thumb-", top+pad, stageProgressThumbs, thumb, func(value string) {
-		a.pushNative("ProgressBarThumbSelection", value)
-	})
+	barName, thumbName := "标准", "无滑块"
+	for _, opt := range musicBarStyles {
+		if opt[1] == curBar {
+			barName = opt[0]
+		}
+	}
+	for _, opt := range stageProgressThumbs {
+		if opt[1] == curThumb {
+			thumbName = opt[0]
+		}
+	}
+	const singleW float32 = 110
+	const dualW float32 = singleW*2 + 8
+	label60("进度条与滑块", x+pad, top+10, 14, t.text, 500, inner-dualW-16)
+	label60("条形 "+barName+" · 滑块 "+thumbName, x+pad, top+31, 12, t.secondary, 400, inner-dualW-16)
+	barBtn := ui.PopoverMenuButton("条: "+barName, func(menu *ui.Menu) {
+		for _, opt := range musicBarStyles {
+			value, name := opt[1], opt[0]
+			menu.Item(name).Checked(value == curBar).OnClick(func() { a.pushNative("ProgressBarStyle", value) })
+		}
+	}).Key("stage-bar-picker").Label("进度条样式").Style(
+		s.Position(s.Absolute), s.Left(x+w-pad-dualW), s.Top(top+14), s.Width(singleW), s.Height(30),
+	)
+	thumbBtn := ui.PopoverMenuButton("点: "+thumbName, func(menu *ui.Menu) {
+		for _, opt := range stageProgressThumbs {
+			value, name := opt[1], opt[0]
+			menu.Item(name).Checked(value == curThumb).OnClick(func() { a.pushNative("ProgressBarThumbSelection", value) })
+		}
+	}).Key("stage-thumb-picker").Label("滑块样式").Style(
+		s.Position(s.Absolute), s.Left(x+w-pad-singleW), s.Top(top+14), s.Width(singleW), s.Height(30),
+	)
+	if !canEdit {
+		barBtn.Disabled(true)
+		thumbBtn.Disabled(true)
+	}
 	return y + height
 }
 
-// stageControls60 is the card of lyric effects under the stage.
+// motionPreset60 定义 4 套精选动效一键风格，让绝大多数用户一次点击即可完成搭配。
+type motionPreset60 struct {
+	key, title, desc string
+	line, word       string
+	bar, thumb       string
+	layers           lyricLayers60
+	accent           uint32
+}
+
+var motionPresets60 = [...]motionPreset60{
+	{"classic", "纯净经典", "轻移 · 静止 · 标准", "Slide", "None", "Normal", "None", lyricLayers60{}, 0x3B82F6},
+	{"bouncy", "灵动弹跳", "星散 · 弹跳 · 圆角", "Scatter", "Bounce", "Rounded", "Pill", lyricLayers60{}, 0x8B5CF6},
+	{"poetic", "诗意流光", "潮墨 · 浮光 · 落樱", "Ink", "Glow", "Gradient", "Heart", lyricLayers60{false, false, true, false}, 0xEC4899},
+	{"rhythm", "律动波浪", "风弦 · 波浪 · 星芒", "Wave", "Wave", "Wavy", "Circle", lyricLayers60{false, false, false, true}, 0x0EA5E9},
+}
+
+func (a *App) currentLineMode60() string {
+	m, live := &a.musicStage, a.Connected
+	native := a.islandString("LyricTransition", "Slide")
+	mode := native
+	if !live {
+		if m.preview != "" {
+			mode = m.preview
+		}
+	} else if a.onCommand == nil && m.liveLine != "" {
+		if native != m.liveLineBase || ui.Current().Now().Sub(m.liveLineAt) > 800*time.Millisecond {
+			m.liveLine = ""
+		} else {
+			mode = m.liveLine
+		}
+	}
+	for _, name := range lineModes60 {
+		if name == mode {
+			return name
+		}
+	}
+	return "Slide"
+}
+
+func (a *App) selectLineMode60(key string) {
+	m, live := &a.musicStage, a.Connected
+	native := a.islandString("LyricTransition", "Slide")
+	if live {
+		m.liveLine = key
+		m.liveLineBase = native
+		m.liveLineAt = ui.Current().Now()
+		a.pushNative("LyricTransition", key)
+	} else {
+		m.preview = key
+	}
+	if a.Page == PageHome || a.Page == PageIsland60 {
+		m.plain, m.userPaused, m.playing = false, false, true
+		m.start, m.elapsed = time.Time{}, stageDuration60/2-180*time.Millisecond
+	}
+	a.requestRebuild()
+}
+
+func (a *App) currentWordMode60() string {
+	m, live := &a.musicStage, a.Connected
+	native := a.islandString("LyricWordMotion", "None")
+	current := native
+	if !live {
+		if m.wordPreview != "" {
+			current = m.wordPreview
+		}
+	} else if a.onCommand == nil && m.liveWord != "" {
+		now := ui.Current().Now()
+		if native != m.liveWordBase || now.Sub(m.liveWordAt) > 800*time.Millisecond {
+			m.liveWord = ""
+		} else {
+			current = m.liveWord
+		}
+	}
+	for _, opt := range wordModes60 {
+		if opt.key == current {
+			return opt.key
+		}
+	}
+	return "None"
+}
+
+func (a *App) selectWordMode60(key string) {
+	m, live := &a.musicStage, a.Connected
+	native := a.islandString("LyricWordMotion", "None")
+	if live {
+		m.liveWord = key
+		m.liveWordBase = native
+		m.liveWordAt = ui.Current().Now()
+		a.pushNative("LyricWordMotion", key)
+	} else {
+		m.wordPreview = key
+	}
+	if a.Page == PageHome || a.Page == PageIsland60 {
+		m.plain, m.userPaused, m.playing = false, false, true
+		m.start, m.elapsed = time.Time{}, 220*time.Millisecond
+	}
+	a.requestRebuild()
+}
+
+func (a *App) currentLyricLayers60() lyricLayers60 {
+	var layers lyricLayers60
+	m, live := &a.musicStage, a.Connected
+	for i, opt := range lyricLayerOptions60 {
+		nativeOn := a.leafBool(opt.key, false)
+		on := nativeOn
+		if !live {
+			on = m.layers[i]
+		} else if a.onCommand == nil && !m.liveLayersAt[i].IsZero() {
+			if nativeOn != m.liveLayersBase[i] || ui.Current().Now().Sub(m.liveLayersAt[i]) > 800*time.Millisecond {
+				m.liveLayersAt[i] = time.Time{}
+			} else {
+				on = m.liveLayers[i]
+			}
+		}
+		layers[i] = on
+	}
+	return layers
+}
+
+func (a *App) toggleLyricLayer60(idx int) {
+	if idx < 0 || idx >= len(lyricLayerOptions60) {
+		return
+	}
+	m, live := &a.musicStage, a.Connected
+	opt := lyricLayerOptions60[idx]
+	cur := a.currentLyricLayers60()[idx]
+	next := !cur
+	if live {
+		m.liveLayers[idx] = next
+		m.liveLayersBase[idx] = cur
+		m.liveLayersAt[idx] = ui.Current().Now()
+		a.pushNative(opt.key, next)
+	} else {
+		m.layers[idx] = next
+	}
+	if (a.Page == PageHome || a.Page == PageIsland60) && next {
+		m.plain, m.userPaused, m.playing = false, false, true
+		m.start, m.elapsed = time.Time{}, stageDuration60/2-220*time.Millisecond
+	}
+	a.requestRebuild()
+}
+
+func (a *App) applyMotionPreset60(p motionPreset60) {
+	a.selectLineMode60(p.line)
+	a.selectWordMode60(p.word)
+	curLayers := a.currentLyricLayers60()
+	for i, want := range p.layers {
+		if curLayers[i] != want {
+			a.toggleLyricLayer60(i)
+		}
+	}
+	if a.Connected || a.onCommand != nil {
+		a.pushNative("ProgressBarStyle", p.bar)
+		a.pushNative("ProgressBarThumbSelection", p.thumb)
+	}
+	a.pushToast("已应用「" + p.title + "」动效风格")
+}
+
+// stageStepBtn60 绘制原生下拉框两侧的紧凑 < / > 快捷切换按钮，方便边看舞台边逐个试看。
+func stageStepBtn60(t *tokens60, key, label string, prev bool, x, y float32, enabled bool, onClick func()) {
+	const sz float32 = 30
+	btn := ui.ButtonBase().Key("btn60-"+key).Label(label).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(sz), s.Height(sz),
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)),
+	)
+	if enabled {
+		btn.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.94)), poseOnlySnappy)
+		if onClick != nil {
+			btn.OnClick(wrapClick(onClick))
+		}
+	} else {
+		btn.Disabled(true).DimDisabled(false).Style(s.Cursor(s.CursorDefault))
+	}
+	ink := Col(t.secondary)
+	if !enabled {
+		ink = AlphaCol(t.muted, 0.35)
+	}
+	btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		var path ui.Path
+		if prev {
+			path.MoveTo(cx+2.2, cy-4.2).LineTo(cx-2.4, cy).LineTo(cx+2.2, cy+4.2)
+		} else {
+			path.MoveTo(cx-2.2, cy-4.2).LineTo(cx+2.4, cy).LineTo(cx-2.2, cy+4.2)
+		}
+		p.StrokePath(&path, 1.65, ink)
+	})
+}
+
+// stageControls60 以「4 套一键风格 + 4 行极简原生下拉选择器」彻底替代 54 个平铺按钮。
 func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mode, word string, layers lyricLayers60, end float32) {
-	const labelW float32 = 76
 	m := &a.musicStage
-	left, inner := x+16+labelW, w-32-labelW
-	lineH, wordH := chipGridH60(inner, len(lineModes60)), chipGridH60(inner, len(wordModes60))
-	h := 46 + 50 + 14 + lineH + 14 + wordH + 14 + chipH60 + 16
-	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "music_note", "歌词动效", x, y, w)
+	mode = a.currentLineMode60()
+	word = a.currentWordMode60()
+	layers = a.currentLyricLayers60()
+	canEdit := a.Connected || a.onCommand != nil
+	curBar := a.islandString("ProgressBarStyle", "Normal")
+	curThumb := "None"
+	if a.islandBool("ProgressBarThumbEnabled", false) {
+		curThumb = a.islandString("ProgressBarThumb", "Pill")
+	}
+
+	const pad float32 = themes.CardPad60
+	inner := w - 2*pad
+
+	// 卡片 1：精选风格预设（4 张轻卡片，点一下直接配齐动效组合）
+	const presetCardH float32 = 42 + 64 + 14
+	card60(t, x, y, w, presetCardH, themes.RadiusCard60)
+	label60("一键风格", x+pad, y+13, 14, t.text, 600, 120)
 	hint := "离线试用，不会改动桌面岛"
 	if a.Connected {
-		hint = "点击即生效"
+		hint = "点击即生效 · 实时在上方舞台预演"
 	}
-	label60(hint, x+110, y+15, 12, t.muted, 400, 200)
+	rightLabel60(hint, x+w-pad-230, y+14, 230, 12, t.muted, false)
+	const presetGap float32 = 8
+	presetW := (inner - presetGap*3) / 4
+	for i, preset := range motionPresets60 {
+		preset := preset
+		active := mode == preset.line && word == preset.word && layers == preset.layers
+		px := x + pad + float32(i)*(presetW+presetGap)
+		py := y + 42
+		btn := ui.ButtonBase().Key("btn60-motion-preset-"+preset.key).Label("动效风格 "+preset.title).AccessSelected(active).Style(
+			s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(presetW), s.Height(64),
+			s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)), s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.97)), poseOnlySnappy,
+		)
+		if active {
+			bg := Col(t.controlSelected)
+			if t.dark {
+				bg = activeFill60(t)
+			}
+			btn.Style(s.Background(bg), s.BorderWidth(1.5), s.BorderColor(Col(t.blue)))
+			if !t.highContrast {
+				btn.Style(s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: AlphaCol(t.blue, 0.20)}))
+			}
+		} else {
+			btn.Style(s.Hover(s.Background(hoverFill60(t))))
+		}
+		btn.OnClick(wrapClick(func() { a.applyMotionPreset60(preset) }))
+		btn.Children(func() {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(12), s.Top(16), s.Width(8), s.Height(8), s.Radius(4),
+				s.Background(Col(preset.accent)),
+			).IgnoreInput(true)
+			titleInk := t.text
+			if active {
+				titleInk = t.blue
+			}
+			label60(preset.title, 26, 11, 13.5, titleInk, 600, presetW-36).IgnoreInput(true)
+			label60(preset.desc, 12, 36, 11.5, t.secondary, 400, presetW-24).IgnoreInput(true)
+		})
+	}
+	y += presetCardH + themes.CardGap60
 
-	slot := (w - 32) / float32(len(musicOptions60))
+	// 卡片 2：歌词与进度自定义（仅 1 条三开关 + 4 行原生弹出下拉选择器）
+	const rowH float32 = themes.RowHeight56
+	const customCardH float32 = 46 + 10 + 40 + 10 + 4*rowH + 6
+	card60(t, x, y, w, customCardH, themes.RadiusCard60)
+	top := cardHead60(t, "music_note", "自定义动效与进度样式", x, y, w)
+	if a.Connected && a.Win != nil && !a.Win.IsMinimized() {
+		previewW := min(inner-200, float32(240))
+		if previewW >= 80 {
+			a.drawProgressPreview(&a.Palette, x+w-pad-previewW, y+9, previewW, a.islandBool("ProgressBarThumbEnabled", false))
+		}
+	} else {
+		previewW := min(inner-200, float32(180))
+		if previewW >= 80 {
+			px := x + w - pad - previewW
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(px), s.Top(y+10), s.Width(previewW), s.Height(26),
+				s.Radius(13), s.Background(Col(t.inset)),
+			).IgnoreInput(true).Draw(func(p *ui.Painter, r ui.Rect) {
+				drawMiniBarGlyph60(p, ui.Rect{X: r.X + 8, Y: r.Y + 4, W: r.W - 16, H: r.H - 8}, curBar, Col(t.blue), AlphaCol(t.secondary, 0.28))
+				if curThumb != "None" {
+					tx := r.X + 12 + (r.W-24)*0.58
+					drawMiniThumbGlyph60(p, ui.Rect{X: tx - 6, Y: r.Y + r.H/2 - 6, W: 12, H: 12}, curThumb, Col(t.blue))
+				}
+			})
+		}
+	}
+
+	// 顶部 3 枚基础开关收敛进统一内嵌条
+	barY := top + 10
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x+pad), s.Top(barY), s.Width(inner), s.Height(40),
+		s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)),
+	).IgnoreInput(true)
+	slot := inner / float32(len(musicOptions60))
 	for i, opt := range musicOptions60 {
 		i, opt, on, live := i, opt, effects[i], a.Connected
-		sx := x + 16 + float32(i)*slot
-		toggle60(t, sx, top+13, on, func() {
+		sx := x + pad + float32(i)*slot
+		if i > 0 {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(sx), s.Top(barY+9), s.Width(1), s.Height(22),
+				s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)),
+			).IgnoreInput(true)
+		}
+		label60(opt.name, sx+14, barY+11, 13, t.text, 500, slot-68)
+		toggle60(t, sx+slot-48, barY+8, on, func() {
 			m.plain = false
 			if live && a.Connected {
 				a.pushNative(opt.key, !on)
@@ -348,21 +833,142 @@ func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mo
 			}
 			a.requestRebuild()
 		}).Key("stage-" + opt.key).Label(opt.name).AccessSelected(on)
-		label60(opt.name, sx+46, top+16, 13, t.text, 500, slot-52)
 	}
-	rule60(t, x+16, top+50, w-32)
 
-	cy := top + 64
-	row := func(title string) { label60(title, x+16, cy+7, 13, t.secondary, 400, labelW) }
-	row("换行")
-	mode = a.linePicker60(t, left, cy, inner)
-	cy += lineH + 14
-	row("逐字")
-	word = a.wordPicker60(t, left, cy, inner)
-	cy += wordH + 14
-	row("粒子")
-	layers = a.lyricLayers60(t, left, cy, inner)
-	return mode, word, layers, y + h
+	curY := barY + 40 + 10
+	const pickerW float32 = 156
+	const stepGroupW float32 = 30 + 6 + pickerW + 6 + 30
+	gx := x + w - pad - stepGroupW
+
+	// 行 1：换行动效（< 原生下拉选择 8 项 >）
+	lineIdx := 0
+	for i, k := range lineModes60 {
+		if k == mode {
+			lineIdx = i
+		}
+	}
+	label60("换行动效", x+pad, curY+9, 14, t.text, 500, inner-stepGroupW-16)
+	label60("歌词切行时的转场方式（共 8 种）", x+pad, curY+30, 12, t.secondary, 400, inner-stepGroupW-16)
+	stageStepBtn60(t, "line-prev", "上一个换行动效", true, gx, curY+13, true, func() {
+		a.selectLineMode60(lineModes60[(lineIdx+len(lineModes60)-1)%len(lineModes60)])
+	})
+	a.popoverMenu60("stage-line-picker", lineModeTitle60(mode), "选择换行动效", func(menu *ui.Menu) {
+		for i, key := range lineModes60 {
+			key, title := key, lineModeNames60[i]
+			menu.Item(title).Checked(key == mode).OnClick(func() { a.selectLineMode60(key) })
+		}
+	}).Style(
+		s.Position(s.Absolute), s.Left(gx+36), s.Top(curY+13), s.Width(pickerW), s.Height(30),
+	)
+	stageStepBtn60(t, "line-next", "下一个换行动效", false, gx+36+pickerW+6, curY+13, true, func() {
+		a.selectLineMode60(lineModes60[(lineIdx+1)%len(lineModes60)])
+	})
+	curY += rowH
+	rule60(t, x+pad, curY, inner)
+
+	// 行 2：逐字动效（< 原生下拉选择 17 项 >）
+	wordIdx := 0
+	for i, opt := range wordModes60 {
+		if opt.key == word {
+			wordIdx = i
+		}
+	}
+	label60("逐字动效", x+pad, curY+9, 14, t.text, 500, inner-stepGroupW-16)
+	label60("演唱到当前字时的律动特效（共 17 种）", x+pad, curY+30, 12, t.secondary, 400, inner-stepGroupW-16)
+	stageStepBtn60(t, "word-prev", "上一个逐字动效", true, gx, curY+13, true, func() {
+		a.selectWordMode60(wordModes60[(wordIdx+len(wordModes60)-1)%len(wordModes60)].key)
+	})
+	a.popoverMenu60("stage-word-picker", wordModeTitle60(word), "选择逐字动效", func(menu *ui.Menu) {
+		for _, opt := range wordModes60 {
+			opt := opt
+			menu.Item(opt.title).Checked(opt.key == word).OnClick(func() { a.selectWordMode60(opt.key) })
+		}
+	}).Style(
+		s.Position(s.Absolute), s.Left(gx+36), s.Top(curY+13), s.Width(pickerW), s.Height(30),
+	)
+	stageStepBtn60(t, "word-next", "下一个逐字动效", false, gx+36+pickerW+6, curY+13, true, func() {
+		a.selectWordMode60(wordModes60[(wordIdx+1)%len(wordModes60)].key)
+	})
+	curY += rowH
+	rule60(t, x+pad, curY, inner)
+
+	// 行 3：氛围粒子（下拉多选）
+	var activeParticles []string
+	for i, opt := range lyricLayerOptions60 {
+		if layers[i] {
+			activeParticles = append(activeParticles, opt.title)
+		}
+	}
+	particleSummary := "无粒子"
+	if len(activeParticles) > 0 {
+		particleSummary = strings.Join(activeParticles, " · ")
+	}
+	label60("氛围粒子", x+pad, curY+9, 14, t.text, 500, inner-stepGroupW-16)
+	label60("随歌词飘落的微粒子点缀，支持多选叠加", x+pad, curY+30, 12, t.secondary, 400, inner-stepGroupW-16)
+	a.popoverMenu60("stage-particle-picker", particleSummary, "选择氛围粒子", func(menu *ui.Menu) {
+		for i, opt := range lyricLayerOptions60 {
+			i, opt := i, opt
+			menu.Item(opt.title).Checked(layers[i]).OnClick(func() { a.toggleLyricLayer60(i) })
+		}
+		if len(activeParticles) > 0 {
+			menu.Separator()
+			menu.Item("清空全部粒子").OnClick(func() {
+				for i := range lyricLayerOptions60 {
+					if a.currentLyricLayers60()[i] {
+						a.toggleLyricLayer60(i)
+					}
+				}
+			})
+		}
+	}).Style(
+		s.Position(s.Absolute), s.Left(gx), s.Top(curY+13), s.Width(stepGroupW), s.Height(30),
+	)
+	curY += rowH
+	rule60(t, x+pad, curY, inner)
+
+	// 行 4：播放进度条与滑块（2 个原生下拉框替代 25 个按钮）
+	barName := "标准"
+	for _, opt := range musicBarStyles {
+		if opt[1] == curBar {
+			barName = opt[0]
+		}
+	}
+	thumbName := "无滑块"
+	for _, opt := range stageProgressThumbs {
+		if opt[1] == curThumb {
+			thumbName = opt[0]
+		}
+	}
+	const dualGap float32 = 8
+	const singleW float32 = (stepGroupW - dualGap) / 2
+	label60("播放进度样式", x+pad, curY+9, 14, t.text, 500, inner-stepGroupW-16)
+	progressHint := "条形 " + barName + " · 滑块 " + thumbName
+	if !canEdit {
+		progressHint = "连接灵动岛后可自定义进度条与滑块"
+	}
+	label60(progressHint, x+pad, curY+30, 12, t.secondary, 400, inner-stepGroupW-16)
+	barBtn := a.popoverMenu60("stage-bar-picker", "条: "+barName, "进度条样式", func(menu *ui.Menu) {
+		for _, opt := range musicBarStyles {
+			value, name := opt[1], opt[0]
+			menu.Item(name).Checked(value == curBar).OnClick(func() { a.pushNative("ProgressBarStyle", value) })
+		}
+	}).Style(
+		s.Position(s.Absolute), s.Left(gx), s.Top(curY+13), s.Width(singleW), s.Height(30),
+	)
+	thumbBtn := a.popoverMenu60("stage-thumb-picker", "点: "+thumbName, "滑块样式", func(menu *ui.Menu) {
+		for _, opt := range stageProgressThumbs {
+			value, name := opt[1], opt[0]
+			menu.Item(name).Checked(value == curThumb).OnClick(func() { a.pushNative("ProgressBarThumbSelection", value) })
+		}
+	}).Style(
+		s.Position(s.Absolute), s.Left(x+w-pad-singleW), s.Top(curY+13), s.Width(singleW), s.Height(30),
+	)
+	if !canEdit {
+		barBtn.Disabled(true).Tooltip("连接灵动岛后可切换进度条样式")
+		thumbBtn.Disabled(true).Tooltip("连接灵动岛后可切换滑块样式")
+	}
+
+	return mode, word, layers, y + customCardH
 }
 
 // stageBackdropPair60 缓存预演画布的「清晰桌面壁纸」与同尺寸「真·高斯模糊穿透背板」，

@@ -162,8 +162,8 @@ static void checkDisplays() {
     expect(resolveDisplay(list,L"unplugged")==&list.front(),"missing display fallback");
     auto bounds = placement({-1920,0,0,1040},144,true,0,1,0);
     expect(bounds.left==-1920 && bounds.bottom==1040 && bounds.right==-1920 + std::lround(canvasWidth * 1.5),"negative monitor clamping");
-    bounds = placement({0,60,1280,1024},120,false,0.8,0.4,6);
-    expect(bounds.left==std::lround(640.0 - canvasWidth * 1.25 / 2.0) && bounds.top==50,"fixed placement should ignore saved drag");
+    bounds = placement({0,60,1920,1080},120,false,0.8,0.4,6);
+    expect(bounds.left==std::lround(960.0 - canvasWidth * 1.25 / 2.0) && bounds.top==50,"fixed placement should ignore saved drag");
 }
 
 static void checkDevices() {
@@ -447,10 +447,10 @@ static void checkLayout() {
     expect(sample.secondaryLyric(true, true).empty(), "duplicate lyric");
     sample.line.clear();
     expect(sample.secondaryLyric(true, true).empty(), "instrumental intro");
-    const auto quota = ActivityLayout::quotaButtons(404, 168);
-    expect(ActivityLayout::hit(Card::quota,404,168,quota[0].left+quota[0].width-5,135,true)==Control::primary,
+    const auto quota = ActivityLayout::quotaHeaderButtons(ActivityLayout::quotaWidth);
+    expect(ActivityLayout::hit(Card::quota,ActivityLayout::quotaWidth,ActivityLayout::quotaHeight,quota[0].left+quota[0].width-5,quota[0].top+10,true)==Control::primary,
         "quota refresh inner edge");
-    expect(ActivityLayout::hit(Card::quota,404,168,quota[1].left+5,135,true)==Control::auxiliary,
+    expect(ActivityLayout::hit(Card::quota,ActivityLayout::quotaWidth,ActivityLayout::quotaHeight,quota[1].left+5,quota[1].top+10,true)==Control::auxiliary,
         "quota settings inner edge");
     expect(ActivityLayout::hit(Card::timer,404,168,48,135,true)==Control::primary, "full-width timer actions");
     auto draft = defaultLayout();

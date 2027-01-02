@@ -37,6 +37,8 @@ func TestSetupDialogsKeepFieldsAndActionsSeparated(t *testing.T) {
 		for _, kind := range []string{"mail", "city", "city-result", "city-error"} {
 			t.Run(kind+map[bool]string{true: "-dark", false: "-light"}[dark], func(t *testing.T) {
 				a := cityTestApp(t)
+				a.Shell60 = true
+				a.Page = PageIsland60
 				a.Prefs.Dark = dark
 				a.settings()["SettingsTheme"] = map[bool]string{true: "Dark", false: "Light"}[dark]
 				if kind == "mail" {

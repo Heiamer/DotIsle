@@ -313,6 +313,7 @@ enum class HookRoute {
     None,
     Health,
     Hook,
+    Quota,
 };
 
 struct HttpHookValidationResult {
@@ -370,7 +371,8 @@ inline HttpHookValidationResult validateHttpHookRequest(const ParsedHttpHead& he
         res.statusText = "OK";
         return res;
     }
-    if (head.target == "/hook" || head.target == "/agent/hook") {
+    if (head.target == "/hook" || head.target == "/agent/hook" ||
+        head.target == "/quota" || head.target == "/hook/quota" || head.target == "/agent/quota") {
         if (head.method != "POST") {
             res.statusCode = 405;
             res.statusText = "Method Not Allowed";
@@ -384,7 +386,7 @@ inline HttpHookValidationResult validateHttpHookRequest(const ParsedHttpHead& he
             return res;
         }
         res.ok = true;
-        res.route = HookRoute::Hook;
+        res.route = (head.target == "/hook" || head.target == "/agent/hook") ? HookRoute::Hook : HookRoute::Quota;
         res.statusCode = 200;
         res.statusText = "OK";
         return res;

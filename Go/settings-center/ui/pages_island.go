@@ -260,6 +260,93 @@ func (a *App) islandSettingsBody(p *Palette, x, y, w float32, tab uint8) float32
 
 // islandTabSize is tab 128: 尺寸与排版.
 func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
+	fontSize := prefs.CanonicalNumericBounds["FontSize"]
+	if a.Shell60 && a.Page == PageIsland60 {
+		t := theme60(p)
+		const pad = themes.CardPad60
+		inner := w - 2*pad
+
+		// 精简为一张「尺寸与字体」卡片：默认只露 3 个高频项（自动伸缩、歌词字号、字体），宽度微调按需展开
+		extraRows := 0
+		if a.appearanceWidthExpanded60 {
+			extraRows = 2
+		}
+		cardH := 46 + float32(3+extraRows)*themes.RowHeight56
+		card60(&t, x, y, w, cardH, themes.RadiusCard60)
+		cur := cardHead60(&t, "sliders", "尺寸与字体", x, y, w)
+		widthToggleText := boolText(a.appearanceWidthExpanded60, "收起宽度微调", "微调宽度")
+		Button60(&t, "appearance-width-toggle", x+w-pad-92, y+8, 92, 30, widthToggleText, "", ButtonKindText, true, func() {
+			a.appearanceWidthExpanded60 = !a.appearanceWidthExpanded60
+			a.requestRebuild()
+		})
+		if a.appearanceWidthExpanded60 {
+			Button60(&t, "恢复尺寸", x+w-pad-200, y+8, 102, 30, "恢复紧凑尺寸", "", ButtonKindText, true, func() {
+				a.command("resetAppearance", nil)
+			})
+		}
+
+		// 行 1：自动伸缩开关
+		autoW := a.islandBool("AutoCompactWidth", true)
+		cur = SettingRow60(&t, x+pad, cur, inner, "随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", true, func(rx, ry, rh float32) {
+			toggle60(&t, rx-36, ry+(rh-24)/2, autoW, func() { a.pushNative("AutoCompactWidth", !autoW) }).Label("AutoCompactWidth")
+		})
+		if a.appearanceWidthExpanded60 {
+			for _, row := range []islandRangeSpec{
+				{"基础宽度", "CompactWidth", 260, 180, 420, "px"},
+				{"自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px"},
+			} {
+				value := a.islandFloat(row.key, row.def)
+				fraction := (value - row.min) / (row.max - row.min)
+				if st := sliderDrags[row.key]; st != nil && math.Abs(st.frac-clamp01(fraction)) > 1e-6 {
+					value = row.min + st.frac*(row.max-row.min)
+				}
+				rangeLine60(&t, x, cur, w, row.title, fmt.Sprintf("%.0f %s", value, row.unit), func(sx, sy, sw float32) {
+					Slider(p, row.key, sx, sy, sw, 28, fraction, true, func(f float64) {
+						commitKey, commitVal := islandRangeCommitPayload(row.key, islandRangeCommitValue(row.min, row.max, f))
+						a.pushNative(commitKey, commitVal)
+					})
+				})
+				cur += themes.RowHeight56
+				rule60(&t, x+pad, cur, inner)
+			}
+		}
+
+		// 行 2：歌词字号（高频核心滑块）
+		fsVal := a.islandFloat("FontSize", fontSize.Fallback)
+		fsFrac := (fsVal - fontSize.Min) / (fontSize.Max - fontSize.Min)
+		if st := sliderDrags["FontSize"]; st != nil && math.Abs(st.frac-clamp01(fsFrac)) > 1e-6 {
+			fsVal = fontSize.Min + st.frac*(fontSize.Max-fontSize.Min)
+		}
+		rangeLine60(&t, x, cur, w, "歌词字号", fmt.Sprintf("%.0f px", fsVal), func(sx, sy, sw float32) {
+			Slider(p, "FontSize", sx, sy, sw, 28, fsFrac, true, func(f float64) {
+				commitKey, commitVal := islandRangeCommitPayload("FontSize", islandRangeCommitValue(fontSize.Min, fontSize.Max, f))
+				a.pushNative(commitKey, commitVal)
+			})
+		})
+		cur += themes.RowHeight56
+		rule60(&t, x+pad, cur, inner)
+
+		// 行 3：显示字体（单行直达，彻底去掉笨重大灰框）
+		family := a.islandString("IslandFontFamily", defaultIslandFont)
+		familyLabel := "默认字体"
+		if family != defaultIslandFont {
+			familyLabel = family
+		}
+		SettingRow60(&t, x+pad, cur, inner, "灵动岛字体", familyLabel+" · 春夏秋冬", false, func(rx, ry, rh float32) {
+			bx := rx
+			if family != defaultIslandFont {
+				Button60(&t, "恢复默认字体", bx-74, ry+(rh-30)/2, 74, 30, "恢复默认", "", ButtonKindText, true, func() {
+					a.pushNative("IslandFontFamily", defaultIslandFont)
+				})
+				bx -= 78
+			}
+			Button60(&t, "更改字体", bx-96, ry+(rh-30)/2, 96, 30, "更改字体", "", ButtonKindSecondary, true, func() {
+				a.openFontPicker()
+			})
+		})
+		return y + cardH + themes.CardGap60
+	}
+
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
 	if !a.Shell60 {
@@ -268,7 +355,6 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 		y += 26
 	}
 	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
-	fontSize := prefs.CanonicalNumericBounds["FontSize"]
 	y = a.islandRanges(p, x, y, w,
 		islandRangeSpec{"基础宽度", "CompactWidth", 260, 180, 420, "px"},
 		islandRangeSpec{"自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px"},
@@ -326,6 +412,71 @@ func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
 
 // islandColors60 chooses where the island takes its colors from.
 func (a *App) islandColors60(p *Palette, x, y, w float32) float32 {
+	if a.Shell60 && a.Page == PageIsland60 {
+		t := theme60(p)
+		const pad = themes.CardPad60
+		inner := w - 2*pad
+		srcVal := a.islandString("IslandColorSource", "Content")
+		rows := []islandToggleRow{
+			{"胶囊动态色彩", "收起时的胶囊本体随选定色源变色。", "CoverBackground", false},
+			{"展开卡片动态色彩", "展开卡片与进度条跟随选定色源。", "ExpandedMonetEnabled", true},
+		}
+		showSeed := srcVal == "Custom"
+		const srcRowH float32 = themes.RowHeight56
+		seedRowH := float32(0)
+		if showSeed {
+			seedRowH = themes.RowHeight56
+		}
+		cardH := 46 + srcRowH + seedRowH + float32(len(rows))*themes.RowHeight56
+		card60(&t, x, y, w, cardH, themes.RadiusCard60)
+		cur := cardHead60(&t, "palette", "动态色彩", x, y, w)
+
+		srcKeys := []string{"Content", "System", "Custom"}
+		srcIdx := 0
+		for i, k := range srcKeys {
+			if k == srcVal {
+				srcIdx = i
+			}
+		}
+		segW := min(float32(246), inner*0.52)
+		label60("灵动岛颜色来源", x+pad, cur+(srcRowH-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, inner-segW-16)
+		segmented60(&t, []string{"专辑封面", "系统强调色", "自选主色"}, x+w-pad-segW, cur+(srcRowH-34)/2, segW, 34, srcIdx, func(i int) {
+			a.pushNative("IslandColorSource", srcKeys[i])
+		})
+		cur += srcRowH
+		rule60(&t, x+pad, cur, inner)
+
+		if showSeed {
+			seedStr := a.islandString("IslandDynamicSeedColor", "#A9E6CD")
+			seedHex, ok := parseHexColor(seedStr)
+			if !ok {
+				seedHex = 0xA9E6CD
+			}
+			label60("灵动岛主色", x+pad, cur+8, themes.TypeBodyStrong60.Size, t.text, 500, inner-170)
+			label60("点击右侧挑选自定义强调色", x+pad, cur+30, themes.TypeCaption60.Size, t.secondary, 400, inner-170)
+			ui.Box().Style(
+				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-pad-146), mygostyle.Top(cur+(seedRowH-22)/2),
+				mygostyle.Width(22), mygostyle.Height(22), mygostyle.Radius(11),
+				mygostyle.Background(Col(seedHex)), mygostyle.BorderWidth(1), hairline60(&t),
+			).IgnoreInput(true)
+			entry := Button60(&t, "选主色", x+w-pad-116, cur+(seedRowH-30)/2, 116, 30, "选择主色", "", ButtonKindSecondary, true, func() {
+				a.openPicker("IslandDynamicSeedColor", "灵动岛动态主色", hexValue(seedStr), 0xA9E6CD)
+			})
+			entry.Label("选主色")
+			a.anchorPicker(entry, "IslandDynamicSeedColor")
+			cur += seedRowH
+			rule60(&t, x+pad, cur, inner)
+		}
+
+		for i, row := range rows {
+			on := a.islandBool(row.key, row.def)
+			cur = SettingRow60(&t, x+pad, cur, inner, row.title, row.detail, i < len(rows)-1, func(rx, ry, rh float32) {
+				toggle60(&t, rx-36, ry+(rh-24)/2, on, func() { a.pushNative(row.key, !on) }).Label(row.key)
+			})
+		}
+		return y + cardH + themes.CardGap60
+	}
+
 	y = a.islandHeading(p, "动态色彩", x, y, w)
 	y = a.islandChoices(p, x, y, w, "灵动岛颜色来源", "IslandColorSource", "Content",
 		[][2]string{{"专辑封面", "Content"}, {"系统强调色", "System"}, {"自选主色", "Custom"}})
@@ -352,20 +503,57 @@ func (a *App) islandColors60(p *Palette, x, y, w float32) float32 {
 
 // islandMaterialDetails60 sets each surface on its own.
 func (a *App) islandMaterialDetails60(p *Palette, x, y, w float32) float32 {
+	if a.Shell60 && a.Page == PageIsland60 {
+		y = a.islandHeading(p, "排版与氛围细节", x, y, w)
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{
+			{"计时数字等宽", "番茄钟、倒计时和秒表使用等宽数字，跳秒不抖动。", "TimerMonoDigits", true},
+			{"封面磨砂叠层", "在晶透玻璃 / 莫奈毛玻璃展开卡片中叠加氛围色场封面。", "ExpandedCoverOverlay", false},
+		})
+	}
 	y = a.islandHeading(p, "固定颜色", x, y, w)
 	y = a.islandColorRow(p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
 	y = a.islandColorRow(p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
 	y = a.islandColorRow(p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
 	y = a.islandHeading(p, "卡片与弹窗材质", x, y, w)
 	materialSettings := migrateIslandMaterialSettings60(a.settings())
-	for _, row := range []struct{ title, key, def string }{
-		{"经典胶囊", "ClassicCapsuleMaterial", islandMaterialDefaults60["ClassicCapsuleMaterial"]},
-		{"展开卡片", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
-		{"弹窗与提醒（通知 / 系统提示 / 验证码）", "PopupMaterial", islandMaterialDefaults60["PopupMaterial"]},
-	} {
-		y = a.islandMaterialChoices(p, materialSettings, x, y, w, row.title, row.key, row.def)
+	surfaceRows := []struct{ title, detail, key, def string }{
+		{"经典胶囊", "收起态与常驻胶囊材质", "ClassicCapsuleMaterial", islandMaterialDefaults60["ClassicCapsuleMaterial"]},
+		{"展开卡片", "音乐与工作台展开面板材质", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
+		{"弹窗与提醒", "通知、系统提示与验证码卡片材质", "PopupMaterial", islandMaterialDefaults60["PopupMaterial"]},
 	}
-	y = a.islandToggles(p, x, y, w, []islandToggleRow{})
+	if a.Shell60 && a.Page == PageIsland60 {
+		t := theme60(p)
+		const pad, rowH, pickerW = themes.CardPad60, themes.RowHeight56, float32(152)
+		inner := w - 2*pad
+		card60(&t, x, y, w, float32(len(surfaceRows))*rowH, themes.RadiusCard60)
+		cur := y
+		for i, row := range surfaceRows {
+			row := row
+			if i > 0 {
+				rule60(&t, x+pad, cur, inner)
+			}
+			selected := materialSelectedValue60(materialSettings, row.key, row.def)
+			label60(row.title, x+pad, cur+8, themes.TypeBodyStrong60.Size, t.text, 500, inner-pickerW-16)
+			label60(row.detail, x+pad, cur+30, themes.TypeCaption60.Size, t.secondary, 400, inner-pickerW-16)
+			a.popoverMenu60("mat-surface-"+row.key, materialTitle60(selected), row.title+"材质", func(menu *ui.Menu) {
+				for _, opt := range materialOptions {
+					opt := opt
+					menu.Item(opt[0]).Checked(selected == opt[1]).OnClick(func() {
+						a.pushNative(row.key, opt[1])
+					})
+				}
+			}).Style(
+				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-pad-pickerW), mygostyle.Top(cur+13),
+				mygostyle.Width(pickerW), mygostyle.Height(30),
+			)
+			cur += rowH
+		}
+		y += float32(len(surfaceRows))*rowH + themes.CardGap60
+	} else {
+		for _, row := range surfaceRows {
+			y = a.islandMaterialChoices(p, materialSettings, x, y, w, row.title, row.key, row.def)
+		}
+	}
 	y = a.islandHeading(p, "灵动岛透明度", x, y, w)
 	opacityBound := prefs.CanonicalNumericBounds["IslandOpacity"]
 	y = a.islandRange(p, x, y, w, "灵动岛整体透明度", "IslandOpacity", opacityBound.Fallback, opacityBound.Min, opacityBound.Max, "%")
@@ -386,6 +574,54 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 
 // islandInteractionBody60 covers how the island reacts to the pointer and when it hides.
 func (a *App) islandInteractionBody60(p *Palette, x, y, w float32) float32 {
+	if a.Shell60 && a.Page == PageIsland60 {
+		t := theme60(p)
+		const pad = themes.CardPad60
+		inner := w - 2*pad
+
+		// 卡片 1：展开与手势（高频 5 项合一卡，告别多头拆卡）
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{
+			{"悬停展开", "鼠标经过胶囊时自动展开。", "HoverExpand", false},
+			{"点击任意区域展开", "点击胶囊主体即可展开当前活动或工作台。", "ClickAnywhereExpand", true},
+			{"鼠标滚轮切换活动", "在胶囊或卡片上滚动滚轮，切换音乐、计时与待办。", "SwipeActivities", true},
+			{"暂停音乐后隐藏", "有计时器或开启常驻时继续保持显示。", "HideWhenPaused", true},
+			{"始终置顶", "保持在窗口最前且不抢占键盘焦点。", "AlwaysOnTop", true},
+		})
+
+		// 卡片 2：系统状态提示（开关 + 仅开启时展示提示位置）
+		hintsOn := a.islandBool("SystemStateHintsEnabled", true)
+		hintCardH := float32(themes.RowHeight56)
+		if hintsOn {
+			hintCardH += generalChoiceH60(w, 2)
+		}
+		card60(&t, x, y, w, hintCardH, themes.RadiusCard60)
+		cur := SettingRow60(&t, x+pad, y, inner, "系统状态提示", "大小写锁定、数字锁定、麦克风静音与触控板提示。", hintsOn, func(rx, ry, rh float32) {
+			toggle60(&t, rx-36, ry+(rh-24)/2, hintsOn, func() { a.pushNative("SystemStateHintsEnabled", !hintsOn) }).Label("SystemStateHintsEnabled")
+		})
+		if hintsOn {
+			generalChoice60(&t, x, cur, w, "提示位置", [][2]string{{"灵动岛内", "Island"}, {"屏幕下方", "Bottom"}}, a.islandString("SystemStateHintPlacement", "Island"), false, func(value string) {
+				a.pushNative("SystemStateHintPlacement", value)
+			})
+		}
+		y += hintCardH + themes.CardGap60
+
+		// 折叠抽屉：隐藏与进阶交互（低频项默认收起，保持页面一屏清爽）
+		card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
+		y = generalAction60(&t, x, y, w, "隐藏与进阶交互", "隐藏后样式、触边唤出、自由悬浮与点击封面打开播放器。", boolText(a.interactionMoreOpen60, "收起更多", "展开更多"), ButtonKindSecondary, true, func() {
+			a.interactionMoreOpen60 = !a.interactionMoreOpen60
+			a.requestRebuild()
+		}) + themes.CardGap60
+		if a.interactionMoreOpen60 {
+			y = a.islandChoices(p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
+				[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}})
+			y = a.islandToggles(p, x, y, w, []islandToggleRow{
+				{"鼠标触碰边缘显示", "右键隐藏后可触碰屏边或用托盘找回。", "EdgeHoverRevealEnabled", false},
+				{"自由悬浮", "允许拖动胶囊到任意位置或屏幕并自动保存。", "Floating", false},
+				{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
+			})
+		}
+		return y
+	}
 	s := &p.Scheme
 	if !a.Shell60 || a.Page != PageIsland60 {
 		settingCard(x, y, w, 104, s.PrimaryContainer)
@@ -407,20 +643,12 @@ func (a *App) islandInteractionBody60(p *Palette, x, y, w float32) float32 {
 	})
 	y = a.islandHeading(p, "隐藏行为", x, y, w)
 	y = a.islandChoices(p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
-		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}, {"Mini", "Mini"}})
+		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}})
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"鼠标触碰边缘显示", "右键可隐藏灵动岛；设为无显示时可触碰边缘或用托盘找回。", "EdgeHoverRevealEnabled", false},
 		{"自由悬浮", "允许直接按住胶囊或卡片拖动到任意位置或屏幕，并自动保存。", "Floating", false},
 		{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
 	})
-	if !a.Shell60 {
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
-		y = a.islandHeading(p, "多显示器位置", x, y, w)
-		settingCard(x, y, w, 64, p.Scheme.Container)
-		Label("显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
-		a.islandDisplayPicker(x+w-234, y+14, 210, 36)
-		y += 80
-	}
 	y = a.islandHeading(p, "系统状态提示", x, y, w)
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"系统状态提示", "大小写锁定、数字锁定、麦克风静音与触控板状态。", "SystemStateHintsEnabled", true},
@@ -439,35 +667,20 @@ func (a *App) islandInteractionBody60(p *Palette, x, y, w float32) float32 {
 	return y + 64
 }
 
-// islandResidentBody60 covers what stays on screen while nothing is happening.
+// islandResidentBody60 统一渲染现代化的「常驻模式」配置界面，彻底消除原“灵动岛常驻 / 空闲轮播 / 屏幕小条”三头割裂。
 func (a *App) islandResidentBody60(p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	on := a.islandBool("IslandKeepVisibleEnabled", false)
-	if a.Shell60 && a.Page == PageIsland60 {
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"灵动岛常驻", "空闲时循环显示你选择的内容。", "IslandKeepVisibleEnabled", false}})
-	} else {
-		settingCard(x, y, w, 88, s.Container)
-		ToggleRow(p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
-			a.pushNative("IslandKeepVisibleEnabled", !on)
-		})
-		y += 104
+	t := theme60(p)
+	y = a.islandPersistent60(&t, x, y, w) + themes.CardGap60
+	// 任务栏嵌入 / 侧边吸附的细粒度进阶参数收拢到按需展开抽屉，常规使用一屏极简清爽
+	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
+	y = generalAction60(&t, x, y, w, "侧边与任务栏进阶选项", "封面进度样式、无歌词回退策略与任务栏图标避让。", boolText(a.persistentDetailsOpen60, "收起选项", "展开选项"), ButtonKindSecondary, true, func() {
+		a.persistentDetailsOpen60 = !a.persistentDetailsOpen60
+		a.requestRebuild()
+	}) + themes.CardGap60
+	if a.persistentDetailsOpen60 {
+		y = a.dockAndIdleCards(p, x, y, w)
 	}
-	if on {
-		y = a.islandHeading(p, "常驻轮播内容", x, y, w)
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{
-			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
-			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
-			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
-		})
-	}
-	if a.Shell60 && a.Page == PageIsland60 {
-		t := theme60(p)
-		y = a.islandPersistent60(&t, x, y, w) + themes.CardGap60
-		y = a.islandStripDetails60(&t, x, y, w)
-	} else {
-		y = a.persistentModeCard(p, x, y, w)
-	}
-	return a.dockAndIdleCards(p, x, y, w)
+	return y
 }
 
 // islandTabMotion is tab 131: 光效、动效与圆角.
@@ -563,9 +776,81 @@ var playerGroups = [][2]any{
 // islandTabPlayers is tab 132: 播放器与同步.
 func (a *App) islandTabPlayers(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
+	mode := a.islandString("PlayerResponseMode", "All")
+	if a.Shell60 {
+		const pad, rowH = themes.CardPad60, themes.RowHeight56
+		inner := w - 2*pad
+		rows := 2
+		if mode == "Selected" {
+			rows = 3
+		}
+		cardH := float32(rows) * rowH
+		card60(&t, x, y, w, cardH, themes.RadiusCard60)
+		cur := y
+		// 1. 响应范围
+		label60("响应范围", x+pad, cur+8, 14, t.text, 500, inner-230)
+		label60("控制响应哪些音乐播放器，浏览器媒体可独立开关", x+pad, cur+30, 12, t.secondary, 400, inner-230)
+		segmented60(&t, []string{"所有播放器", "指定播放器"}, x+w-pad-216, cur+11, 216, 34, boolInt(mode == "Selected"), func(i int) {
+			a.pushNative("PlayerResponseMode", []string{"All", "Selected"}[i])
+		})
+		cur += rowH
+		rule60(&t, x+pad, cur, inner)
+
+		// 2. 仅「指定播放器」时展示紧凑多选下拉（告别 17 枚芯片墙）
+		if mode == "Selected" {
+			selectedLower := strings.ToLower(a.islandString("SelectedSources", ""))
+			var picked []string
+			for _, group := range playerGroups {
+				players, _ := group[1].([][2]string)
+				for _, player := range players {
+					if strings.Contains(selectedLower, strings.ToLower(player[1])) {
+						picked = append(picked, player[0])
+					}
+				}
+			}
+			summary := "点击勾选播放器"
+			if len(picked) > 0 {
+				summary = fmt.Sprintf("已选 %d 个 · %s", len(picked), strings.Join(picked[:min(2, len(picked))], "、"))
+				if len(picked) > 2 {
+					summary += "…"
+				}
+			}
+			const pickerW float32 = 216
+			label60("指定播放器", x+pad, cur+8, 14, t.text, 500, inner-pickerW-16)
+			label60("涵盖国内平台、海外平台与本地播放器共 17 款", x+pad, cur+30, 12, t.secondary, 400, inner-pickerW-16)
+			a.popoverMenu60("players-selected-picker", summary, "选择指定播放器", func(menu *ui.Menu) {
+				for gi, group := range playerGroups {
+					if gi > 0 {
+						menu.Separator()
+					}
+					players, _ := group[1].([][2]string)
+					for _, player := range players {
+						pid := player[1]
+						on := strings.Contains(selectedLower, strings.ToLower(pid))
+						menu.Item(player[0]).Checked(on).OnClick(func() {
+							a.togglePlayer(pid)
+						})
+					}
+				}
+			}).Style(
+				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-pad-pickerW), mygostyle.Top(cur+13),
+				mygostyle.Width(pickerW), mygostyle.Height(30),
+			)
+			cur += rowH
+			rule60(&t, x+pad, cur, inner)
+		}
+
+		// 3. 浏览器媒体
+		browserOn := a.islandBool("BrowserMediaEnabled", false)
+		SettingRow60(&t, x+pad, cur, inner, "浏览器媒体", "在浏览器中播放音视频时也唤出灵动岛。", false, func(rx, ry, rh float32) {
+			toggle60(&t, rx-36, ry+(rh-24)/2, browserOn, func() { a.pushNative("BrowserMediaEnabled", !browserOn) }).Label("BrowserMediaEnabled")
+		})
+		y += cardH + themes.CardGap60
+		offsetBound := prefs.CanonicalNumericBounds["OffsetMilliseconds"]
+		return a.islandRange(p, x, y, w, "歌词同步偏移", "OffsetMilliseconds", offsetBound.Fallback, offsetBound.Min, offsetBound.Max, "ms")
+	}
 	y = a.islandHeading(p, "响应哪些播放器", x, y, w)
 	card60(&t, x, y, w, 132, 0)
-	mode := a.islandString("PlayerResponseMode", "All")
 	label60("响应范围", x+18, y+14, 14, t.text, 500, w-36)
 	label60("浏览器媒体单独控制", x+18, y+35, 12, t.secondary, 400, w-36)
 	segmented60(&t, []string{"所有播放器", "指定播放器"}, x+w-234, y+16, 216, 34, boolInt(mode == "Selected"), func(i int) {
@@ -599,9 +884,6 @@ func (a *App) islandTabPlayers(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "歌词同步", x, y, w)
 	offsetBound := prefs.CanonicalNumericBounds["OffsetMilliseconds"]
 	y = a.islandRange(p, x, y, w, "同步偏移", "OffsetMilliseconds", offsetBound.Fallback, offsetBound.Min, offsetBound.Max, "ms")
-	if a.Shell60 {
-		return y
-	}
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"在线补全歌曲信息", "信息缺失时补全封面、歌名与歌词。", "OnlineSongInfo", true},
 	})

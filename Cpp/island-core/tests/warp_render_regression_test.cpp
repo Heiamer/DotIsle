@@ -1070,7 +1070,8 @@ void testWorkbenchGeometryAndWarp() {
                 frame.sideExpanded=true;frame.sideExpandMix=1.f;shell={frame.sideRight?canvasWidth-frame.width-14.f:14.f,14.f,frame.width,frame.height};
                 frame.sideCard=frame.sideMorphBox=shell;frame.sideMorphRadius=30.f;frame.sideCapsule={frame.sideRight?790.f:0.f,14.f,36.f,202.f};
             }else if(std::wstring_view(dock)==L"taskbar"){frame.taskbar=true;frame.taskbarExpanded=true;shell={(canvasWidth-frame.width)*.5f,24.f,frame.width,frame.height};
-                frame.taskbarCard=shell;frame.taskbarCapsule={260.f,252.f,320.f,40.f};frame.workbenchEntry=WorkbenchLayout::entry({260.f,252.f,34.f,40.f},false);}
+                const float capTop = std::max(252.f, shell.top + shell.height + 12.f);
+                frame.taskbarCard=shell;frame.taskbarCapsule={260.f,capTop,320.f,40.f};frame.workbenchEntry=WorkbenchLayout::entry({260.f,capTop,34.f,40.f},false);}
             const auto shot=renderer.renderOffscreenWarp(frame,dpi);CHECK(shot.usingWarp);
             CHECK(shot.width==wp::expectedPhysicalPixels(canvasWidth,dpi)&&shot.height==wp::expectedPhysicalPixels(canvasHeight,dpi));
             const auto result=wp::evaluateRenderedSurface(shot.bgra,shot.width,shot.height,scaleFocusRegion(

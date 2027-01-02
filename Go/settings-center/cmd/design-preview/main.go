@@ -1,11 +1,10 @@
-// Isolated native D3D preview of the production view. No core is started.
+// Isolated native D3D preview of the production 6.0 control center view.
 package main
 
 import (
 	"encoding/json"
 	"flag"
 	"log"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,8 +17,7 @@ import (
 )
 
 func main() {
-	audit := flag.String("frame-audit", "", "isolated motion audit: menu or opening")
-	view := flag.String("overview", "cards", "initial isolated overview: cards or scroll")
+	audit := flag.String("frame-audit", "", "isolated motion audit: pages or opening")
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
 	snapshot := flag.String("snapshot", "", "isolated core JSON fixture")
 	flag.Parse()
@@ -40,19 +38,13 @@ func main() {
 		}
 	}
 	state["pendingPage"] = ""
-	a := &center.App{Prefs: prefs.Default(), Data: filepath.Clean(data), State: state, SettingsTab: center.TabRoot}
-	if *view == "scroll" || *audit == "deck" || *audit == "deck-drag" {
-		overview := prefs.DefaultOverview()
-		overview.View = "scroll"
-		if err := prefs.SaveOverview(filepath.Join(data, "center-overview.json"), overview); err != nil {
-			log.Fatal(err)
-		}
-	}
+	a := &center.App{Shell60: true, Prefs: prefs.Default(), Data: filepath.Clean(data), State: state, Page: center.PageIsland60, SettingsTab: center.TabRoot}
+	auditPages := []int{center.PageIsland60, center.PageFocus60, center.PageWidgets, center.PageQuota60, center.PageMail60, center.PageSettings}
 	auditStart := time.Time{}
 	auditSlot := -1
 	mygo.App.WhenReady(func() {
 		center.RegisterFonts()
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW, Height: center.WindowH, MinWidth: center.WindowW, MinHeight: center.WindowH, MaxWidth: center.WindowW, MaxHeight: center.WindowH, DisableResize: true, DisableMaximize: true, DisableFullScreen: true, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW60, Height: center.WindowH60, MinWidth: center.WindowW60, MinHeight: center.WindowH60, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func() {
 			c := ui.Current()
 			if *audit != "" {
 				if auditStart.IsZero() {
@@ -60,20 +52,10 @@ func main() {
 					log.Printf("audit scene=%s start", *audit)
 				}
 				elapsed := c.Now().Sub(auditStart)
-				if *audit == "deck-drag" && elapsed < 6*time.Second {
-					// Continuous changing frames; no dependency on the OS motion switch.
-					progress := 2.5 - 2.5*math.Cos(elapsed.Seconds()*math.Pi/3)
-					a.PreviewOverviewProgress(progress, c.Now())
-				}
 				slot := int(elapsed / (400 * time.Millisecond))
-				if *audit == "menu" && slot != auditSlot && elapsed < 6*time.Second {
-					a.ToggleNavigation()
-					log.Printf("audit menu slot=%d", slot)
-					auditSlot = slot
-				}
-				if *audit == "deck" && slot != auditSlot && elapsed < 6*time.Second {
-					a.StepOverview(1)
-					log.Printf("audit deck slot=%d systemReducedMotion=%t appReducedMotion=%t", slot, c.Preferences().ReduceMotion, a.Prefs.ReducedMotion)
+				if *audit == "pages" && slot != auditSlot && elapsed < 6*time.Second {
+					a.Page = auditPages[slot%len(auditPages)]
+					log.Printf("audit pages slot=%d page=%d", slot, a.Page)
 					auditSlot = slot
 				}
 				a.View()

@@ -251,57 +251,6 @@ func (a *App) resetOpeningLight() {
 	a.openingLightValid = false
 }
 
-func (a *App) paintOpeningLight(w, h float32, t float64, reduced bool) {
-	if reduced || opticalReduced(&a.Palette) || w <= 0 || h <= 0 {
-		return
-	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if a.openingCanvas == nil {
-		a.openingCanvas = ui.NewCanvas(openingLightW, openingLightH)
-		a.openingLightValid = false
-	}
-	dark := a.Palette.Dark
-	darkF := float32(0)
-	if dark {
-		darkF = 1
-	}
-	progress := float32(clampF64(t/(sigWrite+sigHold), 0, 1))
-	baseCol := a.Palette.Scheme.Surface
-	accentCol := a.Palette.Scheme.Primary
-	needRedraw := !a.openingLightValid ||
-		a.openingLightDark != dark ||
-		a.openingLightBase != baseCol ||
-		a.openingLightAccent != accentCol ||
-		abs32(progress-a.openingLightProg) >= 0.015 ||
-		(progress >= 1 && a.openingLightProg < 1) ||
-		(progress <= 0 && a.openingLightProg > 0)
-
-	baseRGB := rgbVec3(baseCol)
-	accentRGB := rgbVec3(accentCol)
-
-	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h)).IgnoreInput(true).
-		Draw(func(pc *ui.Painter, r ui.Rect) {
-			if needRedraw {
-				a.openingCanvas.Draw(pc, func(cp *ui.Painter) {
-					openingLightShader.Draw(cp, ui.Rect{W: openingLightW, H: openingLightH}, shader.Options{
-						Uniforms: map[string]any{
-							"Dark":      darkF,
-							"Progress":  progress,
-							"BaseRGB":   baseRGB,
-							"AccentRGB": accentRGB,
-						},
-					})
-				})
-				a.openingLightValid = true
-				a.openingLightDark = dark
-				a.openingLightBase = baseCol
-				a.openingLightAccent = accentCol
-				a.openingLightProg = progress
-			}
-			pc.Image(a.openingCanvas.Bitmap(), r, ui.Cover)
-		})
-}
-
 func sigPrismGradientStops(center float64, dark bool, env float64) []ui.GradientStop {
 	coolRGB, coolA := uint32(0x38BDF8), 0.20*env
 	coreRGB, coreA := uint32(0xFFFFFF), 0.56*env

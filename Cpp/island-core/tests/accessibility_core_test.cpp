@@ -1052,6 +1052,8 @@ void testWorkbenchRequestIsolationAndGeometry() {
         snap.workbenchActionMessage = L"音量操作失败";
         CHECK(buildSemanticTree(snap).findByAutomationId(L"dotisle.workbench.action_status") != nullptr);
         snap.workbenchView.page = WorkbenchPage::music; snap.workbenchPreviousPage = WorkbenchPage::home; snap.workbenchPageMix = .35f;
+        snap.frameWidthDip = WorkbenchLayout::widthFor(WorkbenchPage::music); snap.frameHeightDip = WorkbenchLayout::heightFor(WorkbenchPage::music);
+        snap.workbenchPanel.width = snap.frameWidthDip; snap.workbenchPanel.height = snap.frameHeightDip;
         CHECK(buildSemanticTree(snap).findByAutomationId(L"dotisle.workbench.action_status") == nullptr);
         const auto musicPageId = L"dotisle.workbench." + std::to_wstring(static_cast<int>(WorkbenchAction::musicPage));
         const auto musicSlot = WorkbenchLayout::navigationSlot(1, snap.workbenchView.page, snap.workbenchPreviousPage, snap.workbenchPageMix);

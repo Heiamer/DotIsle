@@ -13,15 +13,13 @@ func (a *App) extensionFooter(t *tokens60, x, y, w float32) {
 	rule60(t, x, y, w)
 	const h = themes.ControlHMD60
 	top := y + (extensionFooterHeight-h)/2
-	if a.Shell60 || len(a.plugins()) == 0 {
-		hint := "选择包含 manifest.json 的插件文件夹"
-		if !a.Connected {
-			hint = "请启动点屿主程序，连接后即可导入插件。"
-		}
-		label60(hint, x, y+(extensionFooterHeight-themes.TypeCaption60.LineHeight)/2, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-146).Style(s.Overflow(s.Clip)).Tooltip(hint)
-	} else {
-		Button60(t, "插件视图", x, top, 110, h, "插件视图", "", ButtonKindSecondary, true, func() { a.navigate(PagePlugins) })
+
+	hint := "选择包含 manifest.json 的插件文件夹"
+	if !a.Connected {
+		hint = "请启动点屿主程序，连接后即可导入插件。"
 	}
+	label60(hint, x, y+(extensionFooterHeight-themes.TypeCaption60.LineHeight)/2, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-146).Style(s.Overflow(s.Clip)).Tooltip(hint)
+
 	label := pluginChoice(a.pluginImporting, "正在导入", "导入插件")
 	Button60(t, "导入插件", x+w-128, top, 128, h, label, "plus", ButtonKindPrimary, a.Connected && !a.pluginImporting, a.choosePluginFolder)
 }

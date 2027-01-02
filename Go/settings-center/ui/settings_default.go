@@ -29,13 +29,8 @@ func (a *App) appearanceBody(p *Palette, x, y, w float32) float32 {
 		})
 		y += 38
 	}
-	if a.Shell60 {
-		t := theme60(p)
-		y = SectionHeader60(&t, "外观模式", "", x, y, w)
-	} else {
-		Label("外观模式", x+4, y, 14, s.OnSurface, true, w-8)
-		y += 34
-	}
+	t := theme60(p)
+	y = SectionHeader60(&t, "外观模式", "", x, y, w)
 	current := a.leafString("SettingsTheme", "System")
 	tw := (w - 24) / 3
 	for i, item := range [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}} {
@@ -115,21 +110,12 @@ func (a *App) appearanceBody(p *Palette, x, y, w float32) float32 {
 		}
 		a.pushNative("Animation", !animationOn)
 	}
-	if a.Shell60 {
-		t := theme60(p)
-		y = SectionHeader60(&t, "辅助功能", "", x, y, w)
-		card60(&t, x, y, w, 2*themes.RowHeight56, themes.RadiusCard60)
-		y = generalToggle60(&t, x, y, w, "增强颜色对比", "提高文字和边界的辨识度。", "增强颜色对比", contrast, true, setContrast)
-		return generalToggle60(&t, x, y, w, "减少动态效果", "减少弹性与过渡，保留状态反馈。", "减少动态效果", !animationOn, false, setMotion) + themes.CardGap60
-	}
-	settingCard(x, y, w, 164, s.Container)
-	appearanceToggleRow(p, "增强颜色对比", x, y, w, 82, "增强颜色对比", "提高文字和边界的辨识度", contrast, setContrast)
-	appearanceToggleRow(p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", !animationOn, setMotion)
-	y += 184
-	return a.backgroundSettingsBody(p, x, y, w)
+	y = SectionHeader60(&t, "辅助功能", "", x, y, w)
+	card60(&t, x, y, w, 2*themes.RowHeight56, themes.RadiusCard60)
+	y = generalToggle60(&t, x, y, w, "增强颜色对比", "提高文字和边界的辨识度。", "增强颜色对比", contrast, true, setContrast)
+	return generalToggle60(&t, x, y, w, "减少动态效果", "减少弹性与过渡，保留状态反馈。", "减少动态效果", !animationOn, false, setMotion) + themes.CardGap60
 }
 
-// Appearance rows share one trailing guide and center the two-line text block.
 func appearanceToggleRow(p *Palette, label string, x, y, w, h float32, title, detail string, on bool, onClick func()) {
 	textY := y + (h-LineHeight(14)-4-LineHeight(12))/2
 	Label(title, x+24, textY, 14, p.Scheme.OnSurface, false, w-124)

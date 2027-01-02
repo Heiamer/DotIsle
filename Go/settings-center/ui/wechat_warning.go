@@ -125,28 +125,36 @@ func (a *App) wechatWarningView(width, height float32) {
 		w.deadline = time.Now().Add(wechatWarningDelay)
 		a.tickWechatWarning(w)
 	}
-	s := &p.Scheme
-	dw, dh := min(width-48, float32(552)), min(height-48, float32(304))
+	t := theme60(p)
+	dw, dh := min(width-48, float32(520)), min(height-48, float32(316))
 	open := true
 	dismiss := func() {
 		if !w.saving {
 			a.cancelWechatWarning()
 		}
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		backdrop.Style(style.Background(AlphaCol(0, .36)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .42)))
 		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label("微信提醒风险提示")
-		setupDialogStyle(&panel, p)
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			Label("微信提醒风控风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
-			Label("开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 28, 74, 14, s.OnSurface, true, dw-56)
-			Label("此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
-			Label("微信 4.0 最小化到托盘时仅支持闪烁提醒；保持窗口非最小化可识别正文。", 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
-			Label("请仔细阅读以上提示，等待倒计时结束后再确认开启。", 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
+			iconTile60(&t, "shield_alert", 24, 18, 36, t.orange)
+			heading60("微信提醒风控风险提示", 70, 17, 17, t.text, dw-94)
+			label60("开启前请仔细阅读以下安全说明", 70, 40, 12, t.secondary, 400, dw-94)
+			rule60(&t, 0, 68, dw)
+
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(24), style.Top(82), style.Width(dw-48), style.Height(154),
+				style.Radius(12), style.Background(AlphaCol(t.orange, boolFloat(t.dark, 0.14, 0.08))),
+				style.BorderWidth(1), style.BorderColor(AlphaCol(t.orange, 0.28)),
+			).Children(func() {
+				label60("开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 16, 14, 13.5, t.text, 600, dw-80)
+				label60("• 此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 16, 46, 12.5, t.secondary, 400, dw-80)
+				label60("• 微信 4.0 最小化到托盘时仅支持闪烁提醒；非最小化时可识别正文。", 16, 76, 12.5, t.secondary, 400, dw-80)
+				label60("• 请等待安全倒计时结束后再点击确认开启。", 16, 106, 12.5, t.secondary, 400, dw-80)
+			})
+
+			rule60(&t, 0, dh-60, dw)
 			left := w.remaining(time.Now())
 			label := "确认并启用"
 			if left != 0 {
@@ -154,8 +162,8 @@ func (a *App) wechatWarningView(width, height float32) {
 			} else if w.saving {
 				label = "正在启用…"
 			}
-			Button(p, "取消启用微信提醒", dw-265, dh-66, 96, 40, "取消", "", true, !w.saving, a.cancelWechatWarning)
-			Button(p, "确认并启用微信提醒", dw-155, dh-66, 127, 40, label, "", false, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) })
+			Button60(&t, "取消启用微信提醒", dw-248, dh-46, 86, 34, "取消", "", ButtonKindSecondary, !w.saving, a.cancelWechatWarning).Label("取消启用微信提醒")
+			Button60(&t, "确认并启用微信提醒", dw-152, dh-46, 128, 34, label, "", ButtonKindPrimary, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) }).Label("确认并启用微信提醒")
 		})
 	})
 	if !open && !w.saving {

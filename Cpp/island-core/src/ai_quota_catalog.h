@@ -25,13 +25,16 @@ struct SourceTypeInfo {
     bool samplerImplemented;
 };
 
-/// 全部 41 个 AI 额度来源目录（严格按 C++ 原生已实现采样器如实标注能力）。
-inline constexpr std::array<SourceTypeInfo, 41> kRegistry = {{
-    // 4 个本机原生检测来源（通过 AiQuotaMonitor.<localSettingKey> 开关控制，无需 DPAPI）
+/// 全部 44 个 AI 额度来源目录（严格按 C++ 原生已实现采样器如实标注能力）。
+inline constexpr std::array<SourceTypeInfo, 44> kRegistry = {{
+    // 7 个本机原生检测来源（通过 AiQuotaMonitor.<localSettingKey> 开关控制，无需 DPAPI）
     {L"codex", L"Codex", L"local", L"codex", L"none", false, true, L"codex", true},
     {L"claude", L"Claude", L"local", L"claude", L"none", false, true, L"claude", true},
     {L"antigravity", L"Antigravity", L"local", L"antigravity", L"none", false, true, L"antigravity", true},
     {L"cursor", L"Cursor", L"local", L"cursor", L"none", false, true, L"cursor", true},
+    {L"gemini", L"Gemini CLI", L"local", L"gemini", L"none", false, true, L"gemini", true},
+    {L"copilot", L"GitHub Copilot", L"local", nullptr, L"none", false, true, L"copilot", true},
+    {L"local-bridge", L"本机聚合服务", L"local", nullptr, L"none", false, true, L"localBridge", true},
 
     // 14 个外部 profile 来源（当前 C++ 侧尚未实现原生无密钥采样器，如实标为 samplerImplemented = false）
     {L"grokbot", L"Grok Bot", L"profile", nullptr, L"none", false, false, L"", false},
@@ -58,9 +61,9 @@ inline constexpr std::array<SourceTypeInfo, 41> kRegistry = {{
     {L"doubao", L"豆包", L"browser", nullptr, L"browser", true, false, L"", false},
     {L"dola", L"Dola", L"browser", nullptr, L"browser", true, false, L"", false},
 
-    // 官方 API Key 来源（仅 deepseek / kimi-platform / openrouter 已实现原生 WinHTTP 采样器）
-    {L"glm-cn", L"智谱 GLM", L"key", nullptr, L"token", true, false, L"", false},
-    {L"glm-global", L"Z.ai GLM", L"key", nullptr, L"token", true, false, L"", false},
+    // 官方 API Key 来源（deepseek / kimi-platform / openrouter / glm-cn / glm-global 已实现原生 WinHTTP 采样器）
+    {L"glm-cn", L"智谱 GLM", L"key", nullptr, L"token", true, false, L"", true},
+    {L"glm-global", L"Z.ai GLM", L"key", nullptr, L"token", true, false, L"", true},
     {L"mimo-api", L"Xiaomi MiMo API", L"key", nullptr, L"token", true, false, L"", false},
     {L"mimo-token-plan", L"Xiaomi MiMo Token Plan", L"key", nullptr, L"token", true, false, L"", false},
     {L"deepseek", L"DeepSeek", L"key", nullptr, L"token", true, false, L"", true},

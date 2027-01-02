@@ -8,10 +8,11 @@ import (
 
 func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	a := newTestApp(t)
+	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.Page = PageNotifications
 	a.openSettings(TabRoot)
-	tt := ui.NewTester(a.View, 900, 680)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -25,31 +26,18 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	if a.SettingsTab != 1 || !tt.HasText("聆听偏好") {
 		t.Fatal("lyrics leaf not reached directly")
 	}
-	click("搜索设置")
-	tt.Type("歌词路径")
-	tt.Frame()
-	// A generic open request reuses the panel, including an active query.
-	a.openSettings(TabRoot)
-	tt.Frame()
-	if a.settingsPanel.query != "歌词路径" || a.SettingsTab != 1 {
-		t.Fatal("reopen reset the active panel")
-	}
-	click("设置搜索结果 歌词与本地文件")
-	if a.SettingsTab != 1 || !tt.HasText("聆听偏好") {
-		t.Fatal("search did not open the leaf")
+	if hits := a.searchSettings("歌词路径", nil); len(hits) == 0 {
+		t.Fatal("settings search did not match lyrics path")
 	}
 	a.openSettings(130)
 	tt.Frame()
 	if a.SettingsTab != 130 || a.centerPage() != PageNotifications {
 		t.Fatal("deep link did not reuse the panel")
 	}
-	tt.Key(0, ui.KeyEscape)
+	a.closeSettings()
 	tt.Frame()
 	if a.Page != PageNotifications {
-		t.Fatal("Escape closed a nested panel instead of returning")
-	}
-	if _, found := tt.Find("关闭设置"); found {
-		t.Fatal("another settings panel remained open")
+		t.Fatal("closeSettings did not return to previous page")
 	}
 }
 

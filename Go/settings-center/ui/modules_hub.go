@@ -184,22 +184,65 @@ func (a *App) modulesHubPage(x, y, w float32) float32 {
 		cursor = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后即可启停功能和导入插件。", "", x, cursor, w, "", nil) + gap
 	}
 	filters := []string{"全部", "影音与系统", "效率与桌面", "连接与智能", "健康与生态"}
-	fx := x
-	rule60(&t, x, cursor+36, w)
+	const filterH float32 = 38
+	var totalFilterW float32 = 6
+	var fWidths [5]float32
 	for i, name := range filters {
-		bw := textWidth60(name, 14) + 24
-		if fx > x && fx+bw > x+w {
-			fx = x
-			cursor += 44
-			rule60(&t, x, cursor+36, w)
+		fWidths[i] = textWidth60(name, 13) + 24
+		totalFilterW += fWidths[i]
+		if i > 0 {
+			totalFilterW += 2
 		}
-		tabItem60(&t, fmt.Sprintf("mod-hub-filter-%d", i), "筛选 "+name, name, fx, cursor, bw, 36, a.modulesFilter20 == i, func() {
-			a.modulesFilter20 = i
-			a.requestRebuild()
-		})
-		fx += bw + themes.SpaceSM60
 	}
-	cursor += 36 + themes.SpaceLG60
+	if totalFilterW <= w {
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(x), style.Top(cursor), style.Width(totalFilterW), style.Height(filterH),
+			style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)),
+		).IgnoreInput(true)
+		fx := x + 3
+		for i, name := range filters {
+			i, name := i, name
+			bw := fWidths[i]
+			selected := a.modulesFilter20 == i
+			btn := ui.ButtonBase().Key(fmt.Sprintf("mod-hub-filter-%d", i)).Label("筛选 "+name).AccessSelected(selected).Style(
+				style.Position(style.Absolute), style.Left(fx), style.Top(cursor+3), style.Width(bw), style.Height(filterH-6),
+				style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.97)), poseOnlySnappy,
+			)
+			if selected {
+				btn.Style(style.Background(Col(t.controlSelected)))
+				if t.highContrast {
+					btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
+				} else {
+					btn.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
+				}
+			} else {
+				btn.Style(style.Background(style.Transparent), style.Hover(style.Background(hoverFill60(&t))))
+			}
+			btn.OnClick(wrapClick(func() {
+				a.modulesFilter20 = i
+				a.requestRebuild()
+			}))
+			btn.Children(func() {
+				centered60(name, 0, 0, bw, filterH-6, 13, boolColor(selected, t.text, t.secondary), boolWeight(selected, 600, 400)).IgnoreInput(true)
+			})
+			fx += bw + 2
+		}
+	} else {
+		fx := x
+		for i, name := range filters {
+			bw := fWidths[i]
+			if fx > x && fx+bw > x+w {
+				fx = x
+				cursor += 42
+			}
+			tabItem60(&t, fmt.Sprintf("mod-hub-filter-%d", i), "筛选 "+name, name, fx, cursor, bw, 36, a.modulesFilter20 == i, func() {
+				a.modulesFilter20 = i
+				a.requestRebuild()
+			})
+			fx += bw + themes.SpaceSM60
+		}
+	}
+	cursor += filterH + themes.SpaceLG60
 	catalog := a.hubModulesCatalog()
 	cols := 1
 	if w >= 928 {

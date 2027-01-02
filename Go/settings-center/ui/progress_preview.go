@@ -60,14 +60,6 @@ func fetchProgressPreviewImage(key progressPreviewKey) image.Image {
 	return img
 }
 
-func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
-	img := fetchProgressPreviewImage(key)
-	if img == nil {
-		return nil
-	}
-	return ui.NewBitmap(img)
-}
-
 func (a *App) triggerProgressPreviewImageLoad(state *progressPreviewState, key progressPreviewKey, now time.Time, fetch func(progressPreviewKey) image.Image) (string, bool) {
 	if state.key == key && now.Before(state.retry) {
 		return "原生预览暂不可用", false

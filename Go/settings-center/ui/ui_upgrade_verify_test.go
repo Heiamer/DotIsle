@@ -91,14 +91,14 @@ func TestStage60MaterialsAndAnimationsDistinct(t *testing.T) {
 	}
 	saveShot("stage-expanded-LiquidGlass", tt)
 
-	// 3. 验证智能邮箱 6.0 新 UI 标题与工作台全景
+	// 3. 验证智能邮箱 6.0 极简接入页（保留核心服务商入口与 DPAPI 加密提示，去除营销废话）
 	aMail := newTestApp(t)
 	aMail.Shell60 = true
 	aMail.Connected = true
 	aMail.Page = PageMail60
 	ttMail := ui.NewTester(aMail.View, WindowW60, WindowH60)
 	ttMail.Frame()
-	for _, want := range []string{"智能邮箱", "在点屿里收发邮件", "查找全部邮件", "写信、回复、转发", "双向同步与原生 TLS 发信"} {
+	for _, want := range []string{"智能邮箱", "快速接入邮箱", "QQ 邮箱", "网易 163 / 126 / Yeah", "Outlook / 微软"} {
 		if !ttMail.HasText(want) {
 			t.Fatalf("mail 6.0 UI missing expected text %q", want)
 		}
@@ -112,7 +112,7 @@ func TestStage60MaterialsAndAnimationsDistinct(t *testing.T) {
 	aShelf.Page = PageShelf60
 	ttShelf := ui.NewTester(aShelf.View, WindowW60, WindowH60)
 	ttShelf.Frame()
-	for _, want := range []string{"文件暂存架", "剪贴板历史", "选择本地文件", "选择文件夹", "拖入灵动岛即暂存"} {
+	for _, want := range []string{"文件暂存架", "剪贴板历史", "选文件", "选文件夹", "将任意文件或文件夹拖到屏幕顶部灵动岛"} {
 		if !ttShelf.HasText(want) {
 			t.Fatalf("shelf 6.0 UI missing expected text %q", want)
 		}

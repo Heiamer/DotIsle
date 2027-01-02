@@ -38,12 +38,10 @@ func TestCanIdleExitPreservesTrayWork(t *testing.T) {
 
 func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) {
 	savedCover := coverCache
-	savedWallpaper := wallpaperCache
 	defer func() {
 		coverCacheMu.Lock()
 		coverCache = savedCover
 		coverCacheMu.Unlock()
-		wallpaperCache = savedWallpaper
 	}()
 
 	dummyImg := image.NewNRGBA(image.Rect(0, 0, 4, 4))
@@ -54,10 +52,6 @@ func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) 
 	coverCache.bmp = dummyBmp
 	coverCache.frost = dummyBmp
 	coverCacheMu.Unlock()
-
-	wallpaperCache.key = "wall|12.00|1200x760"
-	wallpaperCache.bmp = dummyBmp
-	wallpaperCache.when = time.Now()
 
 	a := &App{
 		Connected:     true,
@@ -97,9 +91,6 @@ func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) 
 	coverCacheMu.Unlock()
 	if coverBmp != nil || coverFrost != nil || coverPath != "" {
 		t.Fatalf("coverCache not cleared on detach: bmp=%v frost=%v path=%q", coverBmp, coverFrost, coverPath)
-	}
-	if wallpaperCache.bmp != nil || wallpaperCache.key != "" {
-		t.Fatalf("wallpaperCache not cleared on detach: bmp=%v key=%q", wallpaperCache.bmp, wallpaperCache.key)
 	}
 	if a.widgetLibrary.previews != nil || a.widgetLibrary.pending {
 		t.Fatalf("widgetLibrary previews not cleared on detach: previews=%v pending=%v", a.widgetLibrary.previews, a.widgetLibrary.pending)

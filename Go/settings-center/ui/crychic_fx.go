@@ -10,44 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"dotisle/settings/themes"
-	"github.com/ELY-Open-Source/CrychicUI/display"
-	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	crychicicon "github.com/ELY-Open-Source/CrychicUI/icon"
-	"github.com/ELY-Open-Source/CrychicUI/kit"
 	"github.com/ELY-Open-Source/CrychicUI/sound"
 	"github.com/egoist/mygo/ui"
 )
-
-// mapToneToCrychicBadge 将点屿语义状态令牌映射为 CrychicUI display.BadgeVariant。
-func mapToneToCrychicBadge(tone themes.StatusTone60) display.BadgeVariant {
-	switch tone {
-	case themes.ToneAccent:
-		return display.BadgeAccent
-	case themes.ToneSuccess:
-		return display.BadgeSuccess
-	case themes.ToneWarning:
-		return display.BadgeWarning
-	case themes.ToneCritical:
-		return display.BadgeDanger
-	default:
-		return display.BadgeNeutral
-	}
-}
-
-// mapToneToCrychicAlert 将点屿语义状态令牌映射为 CrychicUI feedback.Tone。
-func mapToneToCrychicAlert(tone themes.StatusTone60) feedback.Tone {
-	switch tone {
-	case themes.ToneSuccess:
-		return feedback.ToneSuccess
-	case themes.ToneWarning:
-		return feedback.ToneWarning
-	case themes.ToneCritical:
-		return feedback.ToneDanger
-	default:
-		return feedback.ToneInfo
-	}
-}
 
 var (
 	crychicIconsOnce sync.Once
@@ -131,22 +97,12 @@ func playCenterCue(cue sound.Cue) {
 	sound.Play(cue)
 }
 
-func playToggleCue() { playCenterCue(sound.Toggle) }
 func playSelectCue() { playCenterCue(sound.Select) }
 func playOpenCue()   { playCenterCue(sound.Open) }
-func playCloseCue()  { playCenterCue(sound.Close) }
 
 // poseOnlySnappy 仅对姿态（按压 Scale / 位移）启用 MyGo 1.0 物理弹簧过渡，
 // 避免控制中心状态快照刷新重建树时按钮 Hover 背景色反复从默认色闪到悬停色。
 var poseOnlySnappy = ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true})
-
-// crychicPress 复用 CrychicUI/kit 统一按压回弹手感（0.97 缩放 + 姿态弹簧，不闪 Hover 背景）。
-func crychicPress(e ui.Element) ui.Element {
-	if e.Valid() {
-		return kit.Press(e).Style(poseOnlySnappy)
-	}
-	return e
-}
 
 // isLiveTelemetryPage 判断当前控制中心页面是否展示高频跳变的实时播放秒数/计时/监控数据。
 func (a *App) isLiveTelemetryPage() bool {
@@ -175,7 +131,6 @@ func (a *App) hasActiveModalDialog() bool {
 		focusDialog.kind != fdNone ||
 		a.cityPrompt != nil ||
 		a.widgetEditor != nil ||
-		a.overviewEditor != nil ||
 		a.fontPicker != nil ||
 		a.picker != nil ||
 		a.wechatWarning != nil ||
@@ -184,7 +139,6 @@ func (a *App) hasActiveModalDialog() bool {
 		a.quotaSources.open ||
 		a.mailOpen ||
 		a.paletteOpen ||
-		a.overview.manage ||
 		a.updateNotes != nil ||
 		a.gestureTutorial != nil
 }

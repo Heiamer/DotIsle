@@ -91,7 +91,7 @@ func (a *App) startGestureTutorial() {
 		return
 	}
 	a.gestureTutorial = &gestureTutorial{id: strconv.FormatInt(time.Now().UnixNano(), 36)}
-	a.navigationOpen, a.paletteOpen = false, false
+	a.paletteOpen = false
 }
 
 func (a *App) forceGestureTutorial() {

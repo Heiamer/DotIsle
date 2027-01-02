@@ -1,12 +1,7 @@
-// The todos page and its new/edit dialog, ported 1:1 from views.rs fn todos
-// (959-1078) and the DialogKind::Todo branch of views.rs dialog (1207-1489),
-// Original theme only. Layout constants, sizes and copy come from the Rust source.
+// 待办数据解析与新建、编辑弹窗。
 package ui
 
 import (
-	"cmp"
-	"fmt"
-	"slices"
 	"time"
 
 	"dotisle/settings/island"
@@ -116,84 +111,6 @@ func (a *App) openTodoDialog(id string) {
 	a.todoDialog = true
 }
 
-// todosPage mirrors views.rs fn todos at Original geometry. x/y/w arrive from
-// root.go pageBody; everything below is positioned relative to them.
-func (a *App) todosPage(x, y, w float32) float32 {
-	p := &a.Palette
-	s := &p.Scheme
-	todos := a.todoItems()
-	date, _ := a.todoNow()
-	slices.SortStableFunc(todos, func(a, b goTodo) int {
-		da, db := todoDone(a, date), todoDone(b, date)
-		if da != db {
-			if !da {
-				return -1 // not-done first, like the Rust key (done, date, time)
-			}
-			return 1
-		}
-		if c := cmp.Compare(a.Date, b.Date); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Time, b.Time)
-	})
-	pending, dueToday := 0, 0
-	for _, t := range todos {
-		if !todoDone(t, date) {
-			pending++
-			if t.Date == date || t.Daily {
-				dueToday++
-			}
-		}
-	}
-	doneCount := len(todos) - pending
-	var bottom float32
-	if len(todos) == 0 {
-		bottom = 452
-	} else {
-		bottom = 112 + float32(len(todos))*90
-	}
-	// TODO(mygo 1.0): .Height(bottom) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	page := ui.Box().Style(style.Margin(y, 0, 0, x), style.Width(w), style.Height(bottom))
-	page.Children(func() {
-		// 顶部极简光学统计概览三卡（待完成 / 今日待办 / 已完成）
-		cardW := (w - 24) / 3
-		stats := [3]struct {
-			num, label string
-			accent     uint32
-		}{
-			{fmt.Sprintf("%d", pending), "待完成事项", s.Primary},
-			{fmt.Sprintf("%d", dueToday), "今日 / 每日", s.OnSurface},
-			{fmt.Sprintf("%d", doneCount), "已完成", s.OnSurfaceVariant},
-		}
-		for i, st := range stats {
-			sx := float32(i) * (cardW + 12)
-			appleWidgetSurface(p, overviewRect{"", sx, 0, cardW, 74})
-			Label(st.num, sx+20, 12, 26, st.accent, true, cardW-40)
-			Label(st.label, sx+20, 44, 12, s.OnSurfaceVariant, false, cardW-40)
-		}
-		Label(fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if len(todos) == 0 {
-			appleWidgetSurface(p, overviewRect{"", 0, 114, w, 336})
-			// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, .12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(w/2-42), style.Top(178), style.Width(84), style.Height(84), style.Radius(42), style.Background(AlphaCol(s.Primary, .12))).IgnoreInput(true)
-			if svg := Symbol("eco"); svg != nil {
-				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(svg).Style(style.FontSize(42), style.TextColor(Col(s.Primary)), style.Position(style.Absolute), style.Left(w/2-21), style.Top(199))
-			}
-			CenteredText("心里，少一点牵挂", 0, 286, w, 40, 17, s.OnSurface, true)
-			CenteredText("点击右上角「新建待办」，记下第一件重要的事。", 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
-			return
-		}
-		top := float32(114)
-		for index, item := range todos {
-			a.todoAgendaRow(item, index, 0, top, w, 78, index == 0, true)
-			top += 90
-		}
-	})
-	return y + bottom
-}
-
 // winSize returns the current window size for dialog centering.
 func winSize() (float32, float32) {
 	c := ui.Current()
@@ -203,8 +120,7 @@ func winSize() (float32, float32) {
 	return w, h
 }
 
-// todoDialogView is views.rs dialog for DialogKind::Todo: a 560×552 surface card
-// centered over a 0.38 black backdrop (DialogBase, escape/outside click closes).
+// todoDialogView 渲染现代 6.0 待办新建/编辑弹窗（双列日期时间 + 清晰重复开关 + 统一底栏）。
 func (a *App) todoDialogView(w, h float32) {
 	if !a.todoDialog {
 		todoDialogDraft.initialized = false
@@ -214,68 +130,75 @@ func (a *App) todoDialogView(w, h float32) {
 		a.openTodoDialog("") // header 新建待办 opens without prefilling
 	}
 	p := &a.Palette
-	s := &p.Scheme
-	const dw, dh = float32(560), float32(552)
+	t := theme60(p)
+	dw := min(float32(520), max(float32(320), w-32))
+	dh := min(float32(468), max(float32(340), h-32))
 	open := a.todoDialog
 	dismissTodo := func() {
 		a.todoDialog = false
 		a.requestRebuild()
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismissTodo, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, 0.40)))
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
-		overlayStyle(&panel, p)
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
 			title := "记下一件事"
 			if todoDialogDraft.id != "" {
 				title = "编辑待办"
 			}
-			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissTodo)
-			labels := [4]string{"要记住的事", "日期 · YYYY-MM-DD", "时间 · HH:MM", "备注"}
-			values := [4]*string{&todoDialogDraft.title, &todoDialogDraft.date,
-				&todoDialogDraft.clock, &todoDialogDraft.content}
-			maxs := [4]int{120, 10, 5, 2048}
-			var titleInput *ui.TextInputElement
-			for i := 0; i < 4; i++ {
-				fy := 88 + float32(i)*84
-				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(fy), style.Width(dw-56), style.Height(68), style.Radius(12), style.Background(Col(s.High)))
-				valPtr := values[i]
+			iconTile60(&t, "checklist", 22, 16, 34, t.blue)
+			heading60(title, 66, 15, 17, t.text, dw-126)
+			label60("支持定时提醒与每日重复，到期自动上岛提示", 66, 37, 12, t.secondary, 400, dw-126)
+			shellIconButton60(&t, "todo-dialog-close", "取消", "close", dw-50, 16, 32, dismissTodo)
+			rule60(&t, 0, 64, dw)
+
+			renderField := func(x, y, fw float32, label string, valPtr *string, maxLen int, isTitle bool) {
+				ui.Box().Style(
+					style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(fw), style.Height(62),
+					style.Radius(10), style.Background(Col(t.inset)), style.BorderWidth(1), hairline60(&t),
+				).IgnoreInput(true)
+				label60(label, x+12, y+8, 11.5, t.secondary, 500, fw-24).IgnoreInput(true)
 				valSig := ui.NewSignal(*valPtr)
 				ui.Effect(func() { *valPtr = valSig.Get() })
-				ti := ui.TextInputBase(valSig).MaxLength(maxs[i])
-				input := ti.Style(style.Position(style.Absolute), style.Left(42), style.Top(fy+26), style.Width(dw-56-28), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
-
-				if i == 0 {
-					titleInput = ti
+				ti := ui.TextInputBase(valSig).MaxLength(maxLen)
+				input := ti.Style(
+					style.Position(style.Absolute), style.Left(x+12), style.Top(y+26), style.Width(fw-24), style.Height(30),
+					style.Font(UIFont), style.FontSize(14), style.TextColor(Col(t.text)),
+					style.Background(style.Transparent), style.BorderWidth(0),
+				).Label(label)
+				FieldOutline(x, y, fw, 62, 10, input.Focused(), t.blue)
+				if isTitle {
+					ti.OnSubmit(func() { a.sendTodoSave() })
 				}
-				surfaceStyle(&field, p, s.Container, FieldRadius)
-				// draw::outline(rect, 12, primary, 2) for the active field, built on
-				// every frame (transparent while unfocused) so that the panel keeps
-				// the same children: a box inserted on focus shifted the identity of
-				// the 保存/取消 buttons and swallowed the press that hit them
-				// (kit.go FieldOutline).
-				FieldOutline(28, fy, dw-56, 68, 12, input.Focused(), s.Primary)
-				Label(labels[i], 42, fy+8, 12, s.OnSurfaceVariant, true, dw-88)
 			}
-			// Enter in the title offers the same save action as the button.
-			titleInput.OnSubmit(func() {
-				a.sendTodoSave()
-			})
-			Chip(p, "每天重复", 28, 432, 128, 40, "每天重复", todoDialogDraft.daily, func() {
+
+			inner := dw - 48
+			renderField(24, 80, inner, "要记住的事", &todoDialogDraft.title, 120, true)
+			half := (inner - 12) / 2
+			renderField(24, 154, half, "日期 · YYYY-MM-DD", &todoDialogDraft.date, 10, false)
+			renderField(24+half+12, 154, half, "时间 · HH:MM", &todoDialogDraft.clock, 5, false)
+			renderField(24, 228, inner, "备注", &todoDialogDraft.content, 2048, false)
+
+			// 每天重复开关行
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(24), style.Top(304), style.Width(inner), style.Height(52),
+				style.Radius(10), style.Background(Col(t.inset)),
+			).IgnoreInput(true)
+			label60("每天重复", 38, 313, 13.5, t.text, 500, inner-90)
+			label60("开启后每天在设定时间自动提醒", 38, 332, 11.5, t.secondary, 400, inner-90)
+			toggle60(&t, dw-24-50, 318, todoDialogDraft.daily, func() {
 				todoDialogDraft.daily = !todoDialogDraft.daily
-			})
+			}).Label("每天重复")
+
 			if todoDialogDraft.err != "" {
-				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
+				label60(todoDialogDraft.err, 24, dh-84, 12, t.red, 500, inner)
 			}
-			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissTodo)
-			Button(p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {
+			rule60(&t, 0, dh-60, dw)
+			Button60(&t, "取消待办", dw-222, dh-46, 86, 34, "取消", "", ButtonKindSecondary, true, dismissTodo).Label("取消待办")
+			Button60(&t, "保存待办", dw-126, dh-46, 102, 34, "保存", "", ButtonKindPrimary, true, func() {
 				a.sendTodoSave()
-			})
+			}).Label("保存待办")
 		})
 	})
 	a.todoDialog = open

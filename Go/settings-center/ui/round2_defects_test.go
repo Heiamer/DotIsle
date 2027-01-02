@@ -466,30 +466,6 @@ func TestRound2Defect7_SearchBoxesReusePersistentSignals(t *testing.T) {
 		t.Fatalf("headerSearch60 signal did not sync on external clear: got %q", sig2.Peek())
 	}
 
-	// 2. 同源设置侧栏搜索框 settingsSidebar20
-	ttSettings := ui.NewTester(a.viewDynamic(func() {
-		tk := theme60(&a.Palette)
-		a.settingsSidebar20(&tk, 0, 0, 240, 520, 0)
-	}), 260, 540)
-	ttSettings.Frame()
-
-	ss1 := a.namedStringSignal("settings-panel-search", a.settingsPanel.query)
-	a.settingsPanel.query = "提醒音效"
-	a.requestRebuild()
-	ttSettings.Frame()
-	ss2 := a.namedStringSignal("settings-panel-search", a.settingsPanel.query)
-	if ss1 != ss2 {
-		t.Fatal("settingsSidebar20 replaced signal instance across rebuilds")
-	}
-	if ss2.Peek() != "提醒音效" {
-		t.Fatalf("settingsSidebar20 signal value = %q, want 提醒音效", ss2.Peek())
-	}
-	a.settingsPanel.query = ""
-	a.requestRebuild()
-	ttSettings.Frame()
-	if ss2.Peek() != "" {
-		t.Fatalf("settingsSidebar20 signal did not sync on external clear: got %q", ss2.Peek())
-	}
 }
 
 // ---------------------------------------------------------------------------

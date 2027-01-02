@@ -1,13 +1,9 @@
-// E — DotIsle 1.0 island style and layout editor. The preview is a real MyGo
-// render of the live island state and the pending draft; unsupported native
-// fields are stored in the Go center's local island-editor preferences and the
-// seam is recorded for the coordinator instead of editing Rust.
+// 灵动岛外观与布局编辑器，预览复用原生渲染并叠加当前草稿。
 package ui
 
 import (
 	"image"
 	"maps"
-	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +26,7 @@ type islandNativeUpdate60 struct {
 // snapshot does not carry the key; the draft then keeps a legacy local fallback
 // without treating that fallback as native state.
 type islandNativeState60 struct {
-	sizeMode            string // "classic" or "mini"
+	sizeMode            string // 旧配置读取后统一为经典形态
 	hideFullscreen      bool
 	cornerRadius        float64
 	devices             bool
@@ -51,7 +47,7 @@ type islandNativeState60 struct {
 type islandDraft60 struct {
 	loaded         bool
 	dirty          bool
-	sizeMode       string // "classic" = floating island, "mini" = mini capsule
+	sizeMode       string // 经典灵动岛形态
 	topGap         float64
 	cornerRadius   float64
 	dualSatellite  bool
@@ -123,9 +119,7 @@ func (a *App) readIslandNative60() islandNativeState60 {
 	}
 	if size, ok := settings["IslandSizeMode"].(string); ok {
 		switch size {
-		case "Mini":
-			native.sizeMode, native.sizeKnown = "mini", true
-		case "Classic":
+		case "Mini", "Classic":
 			native.sizeMode, native.sizeKnown = "classic", true
 		}
 	}
@@ -470,7 +464,7 @@ func (a *App) requestIslandPreview60() {
 	}
 	draft := a.islandDraft
 	mode := a.islandPreview60
-	options := map[string]any{"mode": mode, "mini": draft.sizeMode == "mini", "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
+	options := map[string]any{"mode": mode, "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
 	key, static := a.islandPreviewCache60(options)
 	if state.key == key && state.frame != nil && static && state.err == "" {
 		state.stopTimer()
@@ -640,93 +634,6 @@ func islandModuleHasNativeToggle60(key string) bool {
 	}
 }
 
-func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60("上岛模块", x+22, y+18, 15, t.text, 180)
-	const rowH float32 = 60
-	drag := &a.islandModuleDrag60
-	dragSig := a.islandModuleDragSignal60()
-	for i, key := range a.islandDraft.order {
-		idx := i
-		modKey := key
-		label := islandModuleLabels60[key]
-		cursor := y + 52 + float32(i)*rowH
-		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
-		handle.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				*drag = islandModuleDrag60{key: modKey, startY: ev.Window.Y, target: idx}
-				dragSig.Set(*drag)
-			case ui.PointerMove:
-				if drag.key != modKey {
-					return
-				}
-				drag.dy = ev.Window.Y - drag.startY
-				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
-				if nextTarget != drag.target {
-					drag.target = nextTarget
-				}
-				dragSig.Set(*drag)
-			case ui.PointerRelease:
-				if drag.key == modKey {
-					a.moveIslandModule60(idx, drag.target)
-					*drag = islandModuleDrag60{}
-					dragSig.Set(*drag)
-					a.requestRebuild()
-				}
-			case ui.PointerCancel:
-				if drag.key == modKey {
-					*drag = islandModuleDrag60{}
-					dragSig.Set(*drag)
-					a.requestRebuild()
-				}
-			}
-		})
-		if i > 0 {
-			rule60(t, x+22, cursor, w-44)
-		}
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+44), s.Top(cursor+2), s.Width(w-66), s.Height(rowH-4), s.Radius(8), s.Background(func() s.Color {
-			state := dragSig.Get()
-			if state.key != "" && state.target == idx {
-				return Col(t.rowActive)
-			}
-			return s.Transparent
-		})).IgnoreInput(true)
-		handle.Style(s.Dynamic(func() s.Attr {
-			if dragSig.Get().key == modKey {
-				return s.Of(s.Background(Col(t.rowActive)), s.Cursor(s.CursorGrabbing))
-			}
-			return s.Of(s.Background(s.Transparent), s.Cursor(s.CursorGrab))
-		}), s.Hover(s.Background(Col(t.rowActive))))
-		handle.Children(func() {
-			for col := 0; col < 2; col++ {
-				for row := 0; row < 3; row++ {
-					ui.Box().Style(s.Position(s.Absolute), s.Left(8+float32(col)*5), s.Top(10+float32(row)*6.5), s.Width(2.5), s.Height(2.5), s.Radius(1.25), s.Background(func() s.Color {
-						if dragSig.Get().key == modKey {
-							return Col(t.blue)
-						}
-						return Col(t.muted)
-					})).IgnoreInput(true)
-				}
-			}
-		})
-		label60(label[0], x+46, cursor+10, 13, t.text, 500, w-138)
-		label60(label[1], x+46, cursor+31, 12, t.secondary, 400, w-138)
-		if islandModuleHasNativeToggle60(key) {
-			on := a.islandDraft.modules[key]
-			toggle60(t, x+w-62, cursor+18, on, func() {
-				a.islandDraft.modules[key] = !on
-				a.islandDraft.dirty = true
-			}).Label(label[0])
-		} else {
-			chip60(t, "核心常驻", x+w-88, cursor+19, 66, 22, t.blue, false)
-		}
-	}
-}
-
 type islandModuleDrag60 struct {
 	key    string
 	startY float32
@@ -773,12 +680,8 @@ func (a *App) applyIsland60(only ...string) {
 	d := a.islandDraft
 	d.modules = maps.Clone(d.modules)
 	d.order = slices.Clone(d.order)
-	size := "Classic"
-	if d.sizeMode == "mini" {
-		size = "Mini"
-	}
 	updates := []islandNativeUpdate60{
-		{"IslandSizeMode", "岛屿形态", size},
+		{"IslandSizeMode", "岛屿形态", "Classic"},
 		{"HideIslandWhenFullscreen", "全屏隐藏", d.hideFullscreen},
 		{"DeviceRemindersEnabled", "设备提醒", d.modules["devices"]},
 		{"VerificationCodeEnabled", "验证码", d.modules["verification"]},

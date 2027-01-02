@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const healthCardH60 float32 = 370
+const healthCardH60 float32 = 340
 
 func (a *App) health20Page(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
@@ -77,20 +77,20 @@ func (a *App) healthWater60(t *tokens60, x, y, w float32) {
 	minutes, goal, serving := healthValue60(values, "minutes", 60), healthValue60(values, "goalMl", 2000), healthValue60(values, "servingMl", 250)
 	a.healthHead60(t, x, y, w, "hydration", "water", "喝水提醒", "只计算使用电脑的时间，离开时暂停。", "喝水定时提醒", t.water, values["enabled"] == true)
 
-	top := y + 74
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad), s.Top(top), s.Width(w-2*pad), s.Height(108), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
+	top := y + 68
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad), s.Top(top), s.Width(w-2*pad), s.Height(98), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
 	done := clampF64(drank/float64(goal), 0, 1)
-	ring60(x+pad+14, top+14, 80, 8, done, t.water, t.control)
-	centered60(fmt.Sprintf("%d%%", int(done*100)), x+pad+14, top+14, 80, 80, 17, t.text, 600)
-	left := x + pad + 112
-	heading60(fmt.Sprintf("今天喝了 %.0f 毫升", drank), left, top+16, 14, t.text, w-2*pad-124)
+	ring60(x+pad+14, top+11, 76, 8, done, t.water, t.control)
+	centered60(fmt.Sprintf("%d%%", int(done*100)), x+pad+14, top+11, 76, 76, 16, t.text, 600)
+	left := x + pad + 106
+	heading60(fmt.Sprintf("今天喝了 %.0f 毫升", drank), left, top+12, 14, t.text, w-2*pad-118)
 	rest := fmt.Sprintf("还差 %.0f 毫升", float64(goal)-drank)
 	if drank >= float64(goal) {
 		rest = "今天的目标已完成"
 	}
-	label60(rest, left, top+38, 12, t.secondary, 400, w-2*pad-124)
+	label60(rest, left, top+33, 12, t.secondary, 400, w-2*pad-118)
 	text := fmt.Sprintf("喝了一杯 %d 毫升", serving)
-	Button60(t, "记录喝水一杯", left, top+62, buttonW60(text, "plus"), 32, text, "plus", ButtonKindPrimary, a.Connected && supported, func() {
+	Button60(t, "记录喝水一杯", left, top+56, buttonW60(text, "plus"), 30, text, "plus", ButtonKindPrimary, a.Connected && supported, func() {
 		a.command("hydrationRecord", nil)
 	}).Label("记录喝水一杯")
 
@@ -98,14 +98,14 @@ func (a *App) healthWater60(t *tokens60, x, y, w float32) {
 		change["id"] = "hydration"
 		a.command("reminderPluginConfigure", change)
 	}
-	row := top + 118
+	row := top + 106
 	a.healthChoice60(t, x, row, w, "提醒间隔", "分钟", minutes, []int{30, 45, 60, 90}, func(v int) { configure(map[string]any{"minutes": v}) })
-	rule60(t, x+pad, row+54, w-2*pad)
-	a.healthChoice60(t, x, row+55, w, "每天目标", "毫升", goal, []int{1500, 2000, 2500, 3000}, func(v int) {
+	rule60(t, x+pad, row+52, w-2*pad)
+	a.healthChoice60(t, x, row+53, w, "每天目标", "毫升", goal, []int{1500, 2000, 2500, 3000}, func(v int) {
 		configure(map[string]any{"goalMl": v, "servingMl": serving})
 	})
-	rule60(t, x+pad, row+109, w-2*pad)
-	a.healthChoice60(t, x, row+110, w, "每杯容量", "毫升", serving, []int{200, 250, 330, 500}, func(v int) {
+	rule60(t, x+pad, row+105, w-2*pad)
+	a.healthChoice60(t, x, row+106, w, "每杯容量", "毫升", serving, []int{200, 250, 330, 500}, func(v int) {
 		configure(map[string]any{"goalMl": goal, "servingMl": v})
 	})
 }
@@ -117,7 +117,18 @@ func (a *App) healthStand60(t *tokens60, x, y, w float32) {
 	a.healthHead60(t, x, y, w, "sedentary", "stand", "久坐提醒", "连续用电脑到时间后提醒，离开会重新计时。", "久坐定时提醒", t.focus, values["enabled"] == true)
 	save := func(v int) { a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": v}) }
 
-	row := y + 74
+	row := y + 68
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad), s.Top(row), s.Width(w-2*pad), s.Height(72), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
+	statusTitle := fmt.Sprintf("每 %d 分钟提醒起身", minutes)
+	statusSub := "检测到离开键鼠或锁屏后自动重置计时"
+	if values["enabled"] != true {
+		statusTitle = "久坐提醒已关闭"
+		statusSub = "打开右上角开关后即按设定间隔守护"
+	}
+	heading60(statusTitle, x+pad+16, row+14, 14.5, t.text, w-2*pad-32)
+	label60(statusSub, x+pad+16, row+38, 12, t.secondary, 400, w-2*pad-32)
+
+	row += 84
 	a.healthChoice60(t, x, row, w, "提醒间隔", "分钟", minutes, []int{30, 45, 60, 90}, save)
 	rule60(t, x+pad, row+54, w-2*pad)
 
@@ -142,13 +153,4 @@ func (a *App) healthStand60(t *tokens60, x, y, w float32) {
 		ui.TextInputBase(text).MaxLength(4).Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(60), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13),
 			s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).Label("久坐分钟")
 	})
-	rule60(t, x+pad, row+54, w-2*pad)
-
-	row += 68
-	label60("起身时可以做", x+pad, row, 13.5, t.text, 500, w-2*pad)
-	for i, tip := range []string{"接杯水，走动两分钟", "看 6 米外的地方 20 秒", "慢慢转动肩膀和脖子"} {
-		top := row + 28 + float32(i)*26
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad+2), s.Top(top+7), s.Width(5), s.Height(5), s.Radius(3), s.Background(Col(t.focus))).IgnoreInput(true)
-		label60(tip, x+pad+16, top, 12.5, t.secondary, 400, w-2*pad-16)
-	}
 }

@@ -1,11 +1,8 @@
 package ui
 
 import (
-	"fmt"
-	"math"
-	"time"
-
 	"dotisle/settings/themes"
+	"fmt"
 
 	crychicbtn "github.com/ELY-Open-Source/CrychicUI/button"
 	crychicket "github.com/ELY-Open-Source/CrychicUI/kit"
@@ -16,85 +13,57 @@ import (
 // The overview's cards. Each takes its box, so the grid and the single-column
 // view share them.
 
-func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
+// musicCardCompact60 用于「灵动岛 · 基础」页顶部的极简单行播放状态条（78px），把视觉重心还给灵动岛配置。
+func (a *App) musicCardCompact60(t *tokens60, x, y, w, h float32) {
 	hasTrack := a.hasTrack()
 	playing := hasTrack && a.playing()
-	card60(t, x, y, w, h, 0)
-	if playing && !t.reducedMotion && !t.highContrast {
-		// 正在播放时基于全局单调时钟相位绘制 360° 连续圆角锥形流光细边，
-		// 彻底避免概览页播放进度每秒刷新重建树时局部计时器归零导致的顶边流光跳回闪烁。
-		const beamPeriod = 4800 * time.Millisecond
-		accentCol := Col(t.blue)
-		ui.Box().Style(
-			s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-			s.Radius(themes.RadiusCard60),
-		).IgnoreInput(true).Draw(func(p *ui.Painter, r ui.Rect) {
-			if p.ReduceMotion() || r.W < 4 || r.H < 4 {
-				return
-			}
-			p.AnimationFrame()
-			periodNs := beamPeriod.Nanoseconds()
-			nowNs := p.Now().UnixNano()
-			phase := float32(((nowNs%periodNs)+periodNs)%periodNs) / float32(periodNs)
-			scale := max(p.Scale(), 1)
-			snap := func(v float32) float32 { return float32(math.Round(float64(v*scale))) / scale }
-			width := max(snap(1.5), 1/scale)
-			half := width / 2
-			x0, y0, x1, y1 := snap(r.X)+half, snap(r.Y)+half, snap(r.X+r.W)-half, snap(r.Y+r.H)-half
-			c := max(min(themes.RadiusCard60, r.W/2, r.H/2)-half, 0)
-			k := c * (1 - 0.5523)
-			line := new(ui.Path).MoveTo(x0+c, y0).LineTo(x1-c, y0).CubeTo(x1-k, y0, x1, y0+k, x1, y0+c).
-				LineTo(x1, y1-c).CubeTo(x1, y1-k, x1-k, y1, x1-c, y1).
-				LineTo(x0+c, y1).CubeTo(x0+k, y1, x0, y1-k, x0, y1-c).
-				LineTo(x0, y0+c).CubeTo(x0, y0+k, x0+k, y0, x0+c, y0).Close()
-			none := accentCol.Alpha(0)
-			soft := accentCol.Alpha(0.72)
-			p.StrokePathConicGradient(line, width, ui.ConicGradient{
-				Angle: 360 * phase,
-				Stops: []ui.GradientStop{
-					{Color: none, At: 0},
-					{Color: none, At: 0.78},
-					{Color: soft, At: 0.94},
-					{Color: none, At: 1},
-				},
-			})
-		})
-	}
+	card60(t, x, y, w, h, themes.RadiusCard60)
 
-	cover := h - 32
-	cx, cy := x+16, y+16
+	const cover float32 = 48
+	cx, cy := x+14, y+(h-cover)/2
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(themes.RadiusInset60))
+		ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(10))
 	} else {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(themes.RadiusInset60),
+		ui.Box().Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(10),
 			s.Background(AlphaCol(t.music, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
-			icon60("music_note", cover/2-14, cover/2-14, 28, t.music)
+			icon60("music_note", cover/2-11, cover/2-11, 22, t.music)
 		})
 	}
 
-	const controlsW float32 = 136
-	tx := cx + cover + 18
-	tw := max(120, x+w-16-tx)
-	textW := max(100, tw-controlsW-12)
+	const controlsW float32 = 114
+	tx := cx + cover + 14
+	tw := max(100, x+w-14-controlsW-12-tx)
 	status, islandStatus := a.musicStatus60()
 	dot := t.muted
 	if playing {
 		dot = t.green
 	}
-	ui.Box().Style(s.Position(s.Absolute), s.Left(tx), s.Top(y+22), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(dot))).IgnoreInput(true)
-	label60(status, tx+12, y+16, 12, t.secondary, 500, 72)
-	label60(islandStatus, tx+20+textWidth60(status, 12), y+16, 12, t.muted, 400, max(40, textW-90))
-	heading60(a.trackTitle(), tx, y+37, 16, t.text, textW)
+	ui.Box().Style(s.Position(s.Absolute), s.Left(tx), s.Top(y+18), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(dot))).IgnoreInput(true)
+	statusW := textWidth60(status, 11.5) + 4
+	islandW := textWidth60(islandStatus, 11.5) + 4
+	titleMaxW := max(60, tw-12-statusW-islandW-18)
+	titleText := a.trackTitle()
+	titleW := min(titleMaxW, textWidth60(titleText, 14.5)+6)
+	heading60(titleText, tx+12, y+11, 14.5, t.text, titleW)
+	sx := tx + 12 + titleW + 8
+	label60(status, sx, y+13, 11.5, t.secondary, 500, min(statusW, max(36, tx+tw-sx)))
+	ix := sx + statusW + 6
+	if ix+36 < tx+tw {
+		label60(islandStatus, ix, y+13, 11.5, t.muted, 400, max(36, tx+tw-ix))
+	}
+	sub := ""
 	if hasTrack {
-		line := a.trackArtist()
+		sub = a.trackArtist()
 		if player := stateString(a.State, "", "player"); player != "" {
-			line += " · " + player
+			if sub != "" {
+				sub += " · " + player
+			} else {
+				sub = player
+			}
 		}
-		lyric := stateString(a.lyricFrame(), stateString(a.State, "", "lyric"), "currentLine")
-		if lyric != "" {
-			line += " · " + lyric
-		}
-		label60(line, tx, y+61, 12, t.secondary, 400, textW)
+	}
+	if sub != "" {
+		label60(sub, tx, y+34, 12, t.secondary, 400, tw)
 	}
 
 	position, duration := a.interpolatedPosition(), float64(0)
@@ -108,20 +77,17 @@ func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
 		frac = clamp01(position / duration)
 	}
 	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
-	barY := y + h - 38
-	label60(clock60(position), tx, barY+1, 12, t.muted, 400, 40)
-	a.overviewSeekbar60(t, tx+40, barY, max(60, tw-80), 18, frac, canSeek, func(f float64) { a.seekTo(f, duration) })
-	rightLabel60(clock60(duration), tx+tw-38, barY+1, 38, 12, t.muted, false)
+	a.overviewSeekbar60(t, tx, y+h-20, tw, 14, frac, canSeek, func(f float64) { a.seekTo(f, duration) })
 
 	playLabel, playIcon := "继续播放", "play_arrow"
 	if playing {
 		playLabel, playIcon = "暂停播放", "pause"
 	}
 	enabled := hasTrack && a.Connected
-	left := x + w - 16 - controlsW
-	a.mediaButton60(t, "上一首", "skip_previous", "previous", left, y+24, 36, false, enabled)
-	a.mediaButton60(t, playLabel, playIcon, "toggle", left+46, y+20, 44, true, enabled)
-	a.mediaButton60(t, "下一首", "skip_next", "next", left+100, y+24, 36, false, enabled)
+	left := x + w - 14 - controlsW
+	a.mediaButton60(t, "上一首", "skip_previous", "previous", left, y+(h-32)/2, 32, false, enabled)
+	a.mediaButton60(t, playLabel, playIcon, "toggle", left+38, y+(h-38)/2, 38, true, enabled)
+	a.mediaButton60(t, "下一首", "skip_next", "next", left+82, y+(h-32)/2, 32, false, enabled)
 }
 
 func (a *App) mediaButton60(t *tokens60, label, icon, action string, x, y, size float32, primary, enabled bool) {

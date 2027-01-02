@@ -165,39 +165,23 @@ func TestPR383SearchPreservesCaretAcrossRebuilds(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-	for _, which := range []string{"全局搜索", "设置搜索"} {
-		t.Run(which, func(t *testing.T) {
-			tt := ui.NewTester(a.viewDynamic(func() {
-				tk := theme60(&a.Palette)
-				if which == "全局搜索" {
-					a.headerSearch60(&tk, 10, 10, 220, 32, a.topSearchQuery20 != "")
-				} else {
-					a.settingsSidebar20(&tk, 0, 0, 240, 520, 0)
-				}
-			}), 300, 540)
-			tt.Frame()
-			label := "搜索功能与设置"
-			if which == "设置搜索" {
-				label = "搜索设置"
-			}
-			if err := tt.Click(label); err != nil {
-				t.Fatal(err)
-			}
-			tt.Type("ab")
-			tt.Frame()
-			tt.Key(0, ui.KeyLeft)
-			a.requestRebuild()
-			tt.Frame()
-			tt.Type("X")
-			tt.Frame()
-			got := a.topSearchQuery20
-			if which == "设置搜索" {
-				got = a.settingsPanel.query
-			}
-			if got != "aXb" {
-				t.Fatalf("重建后插入位置或焦点丢失: %q", got)
-			}
-		})
+	tt := ui.NewTester(a.viewDynamic(func() {
+		tk := theme60(&a.Palette)
+		a.headerSearch60(&tk, 10, 10, 220, 32, a.topSearchQuery20 != "")
+	}), 300, 80)
+	tt.Frame()
+	if err := tt.Click("搜索功能与设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("ab")
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
+	a.requestRebuild()
+	tt.Frame()
+	tt.Type("X")
+	tt.Frame()
+	if a.topSearchQuery20 != "aXb" {
+		t.Fatalf("重建后插入位置或焦点丢失：%q", a.topSearchQuery20)
 	}
 }
 

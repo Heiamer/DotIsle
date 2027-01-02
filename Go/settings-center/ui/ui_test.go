@@ -93,40 +93,11 @@ func TestPaletteOverride(t *testing.T) {
 func TestPendingPage(t *testing.T) {
 	app := newTestApp(t)
 	app.applyPendingPage()
-	if app.Page != PageSettings || app.SettingsTab != 128 {
+	if app.Page != PageIsland60 {
 		t.Errorf("pendingPage island: page=%d tab=%d", app.Page, app.SettingsTab)
 	}
 	if app.lastPending != "island" {
 		t.Errorf("lastPending = %q", app.lastPending)
-	}
-}
-
-func TestOffsetShift(t *testing.T) {
-	app := newTestApp(t)
-	app.shiftOffset(-100)
-	if app.Prefs.OffsetMs != -100 {
-		t.Errorf("shiftOffset(-100) got %d", app.Prefs.OffsetMs)
-	}
-	app.shiftOffset(500)
-	if app.Prefs.OffsetMs != 400 {
-		t.Errorf("shiftOffset(500) got %d", app.Prefs.OffsetMs)
-	}
-	app.Prefs.OffsetMs = 9999
-	app.shiftOffset(100)
-	if app.Prefs.OffsetMs != 10000 {
-		t.Errorf("clamp high got %d", app.Prefs.OffsetMs)
-	}
-}
-
-func TestDeckRingMath(t *testing.T) {
-	if deckPhase(0) != 0 {
-		t.Errorf("deckPhase(0) = %f", deckPhase(0))
-	}
-	if deckPhase(deckStep) != 1 {
-		t.Errorf("deckPhase(deckStep) should be 1.0")
-	}
-	if deckSnap(370) != deckStep {
-		t.Errorf("deckSnap(370) = %f", deckSnap(370))
 	}
 }
 
@@ -140,30 +111,11 @@ func TestStateAccessors(t *testing.T) {
 	}
 }
 
-func TestSettingsHubName(t *testing.T) {
-	for tab, name := range map[uint8]string{
-		9: "模块管理", 128: "灵动岛尺寸与排版", 133: "播放进度条", 255: "设置",
-	} {
-		if settingsHubName(tab) != name {
-			t.Errorf("settingsHubName(%d) = %q, want %q", tab, settingsHubName(tab), name)
-		}
-	}
-}
-
 func TestWidgetKindLowerCase(t *testing.T) {
 	for _, k := range widgetKindLabels {
 		if strings.Contains(k.kind, " ") {
 			t.Errorf("widget kind %q is not lowercase", k.kind)
 		}
-	}
-}
-
-func TestFormatOffset(t *testing.T) {
-	if formatOffset(100) != "+100 ms" {
-		t.Errorf("formatOffset(100) = %q", formatOffset(100))
-	}
-	if formatOffset(-100) != "-100 ms" {
-		t.Errorf("formatOffset(-100) = %q", formatOffset(-100))
 	}
 }
 

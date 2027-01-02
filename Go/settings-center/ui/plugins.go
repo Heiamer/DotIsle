@@ -46,40 +46,18 @@ func (a *App) addPluginCard(id string) {
 	if !prefs.ValidPluginKey(key) {
 		return
 	}
-	if a.Shell60 {
-		a.loadCenterLayout()
-		cards := a.layout.OverviewCards
-		if containsString(cards, key) {
-			a.pushToast("已经添加到「专注与待办」")
-			return
-		}
-		a.layout.OverviewCards = append(append([]string{}, cards...), key)
-		a.saveCenterLayout60()
-		a.pushToast("已添加到「专注与待办」页底部")
+	a.loadCenterLayout()
+	cards := a.layout.OverviewCards
+	if containsString(cards, key) {
+		a.pushToast("已经添加到「专注与待办」")
 		return
 	}
-	a.loadOverview()
-	for _, k := range a.overview.config.Cards {
-		if k == key {
-			a.pushToast("已经添加到概览")
-			return
-		}
-	}
-	a.overview.config.Cards = append(a.overview.config.Cards, key)
-	a.saveOverview()
-	a.pushToast("已添加到概览")
+	a.layout.OverviewCards = append(append([]string{}, cards...), key)
+	a.saveCenterLayout60()
+	a.pushToast("已添加到「专注与待办」页底部")
 }
 func (a *App) pluginsPage(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	if !a.Shell60 {
-		y = a.reminderPluginRows(x, y, w)
-	}
-	y = a.overviewPluginRow(x, y, w)
-	// 新版控制中心中「AI 额度」与「智能邮箱」已有独立专属页面，不再在插件与 API 页重复展示
-	if !a.Shell60 {
-		y = a.quotaPluginRow(x, y, w)
-		y = a.mailPluginRow(x, y, w)
-	}
 	Label("插件积木", x, y, 24, s.OnSurface, true, w-170)
 	Button(p, "安装插件", x+w-150, y, 150, 38, "添加本地插件", "add", true, a.Connected, func() {
 		a.choosePluginFolder()
@@ -152,154 +130,17 @@ func hydrationAmounts(goalText, servingText string) (int, int, bool) {
 	return goal, serving, e1 == nil && e2 == nil && goal >= 100 && goal <= 10000 && serving >= 10 && serving <= 3000 && serving <= goal
 }
 
-func (a *App) hydrationPlanRows(p *Palette, x, y, w float32, value map[string]any, available bool) {
-	s := &p.Scheme
-	goal, serving := &a.reminderFields[2], &a.reminderFields[3]
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	for i, item := range []struct {
-		key, label string
-		draft      *leafEditField
-	}{{"goalMl", "每日总目标（mL）", goal}, {"servingMl", "每次喝多少（mL）", serving}} {
-		stored, ok := stateFloat(value, item.key)
-		native := ""
-		if ok && stored > 0 {
-			native = strconv.Itoa(int(stored))
-		}
-		if !item.draft.seeded || native != item.draft.lastNative {
-			item.draft.text, item.draft.lastNative, item.draft.seeded = native, native, true
-		}
-		fieldWidth := min(float32(156), (w-155)/2)
-		left := x + 22 + float32(i)*(fieldWidth+12)
-		Label(item.label, left, y+134, 12, s.OnSurfaceVariant, false, fieldWidth)
-		draft := item.draft
-		textSig := ui.NewSignal(draft.text)
-		ui.Effect(func() { draft.text = textSig.Get() })
-		input := ui.TextInput(textSig).
-			MaxLength(5).Style(style.Position(style.Absolute), style.Left(left), style.Top(y+156), style.Width(fieldWidth), style.Height(40), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(item.label)
-		fieldStyle(&input, p)
-		if !available {
-			input.Disabled(true)
-		}
-	}
-	g, per, valid := hydrationAmounts(goal.text, serving.text)
-	changed := strconv.Itoa(g) != goal.lastNative || strconv.Itoa(per) != serving.lastNative
-	fieldWidth := min(float32(156), (w-155)/2)
-	Button(p, "保存喝水目标", x+58+2*fieldWidth, y+156, 84, 40, "保存目标", "", true, available && valid && changed, func() {
-		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "goalMl": g, "servingMl": per})
-	})
-	stats, _ := a.State["hydrationToday"].(map[string]any)
-	drank, _ := stateFloat(stats, "drankMl")
-	storedGoal, goalKnown := stateFloat(value, "goalMl")
-	storedServing, servingKnown := stateFloat(value, "servingMl")
-	progress := "今日进度 · 暂不可用"
-	if available && goalKnown {
-		progress = "今日已喝 " + strconv.Itoa(int(drank)) + " / " + strconv.Itoa(int(storedGoal)) + " mL"
-		if drank >= storedGoal {
-			progress += " · 已达标"
-		}
-	}
-	Label(progress, x+22, y+220, 13, s.OnSurface, true, w-188)
-	text := "记录喝水"
-	if servingKnown {
-		text = "记录 " + strconv.Itoa(int(storedServing)) + " mL"
-	}
-	Button(p, "记录一次喝水", x+w-154, y+208, 132, 36, text, "", true, available && servingKnown, func() {
-		a.command("hydrationRecord", nil)
-	})
-}
-
-func (a *App) reminderPluginRows(x, y, w float32) float32 {
-	p, s := &a.Palette, &a.Palette.Scheme
-	Label("内置插件", x, y, 24, s.OnSurface, true, w)
-	y += 48
-	values, _ := a.State["reminderPlugins"].(map[string]any)
-	for i, plugin := range [...]struct{ id, name, detail string }{
-		{"sedentary", "久坐提醒", "连续用机时计时；离席后重新计时。"},
-		{"hydration", "喝水提醒", "累计活跃用机时间；离席期间暂停。"},
-	} {
-		height := float32(138)
-		if plugin.id == "hydration" {
-			height = 263
-		}
-		value, supported := values[plugin.id].(map[string]any)
-		available := a.Connected && supported
-		minutes, hasMinutes := stateFloat(value, "minutes")
-		configured := ""
-		if hasMinutes && minutes >= 1 && minutes <= 1440 {
-			configured = strconv.Itoa(int(minutes))
-		}
-		f := &a.reminderFields[i]
-		if !f.seeded || configured != f.lastNative {
-			f.text, f.lastNative, f.seeded = configured, configured, true
-		}
-		appleWidgetSurface(p, overviewRect{"", x, y, w, height})
-		Label(plugin.name, x+22, y+17, 18, s.OnSurface, true, w-151)
-		Label(plugin.detail, x+22, y+47, 12, s.OnSurfaceVariant, false, w-44)
-		on := value["enabled"] == true
-		toggle := pluginChoice(on, "停用", "启用")
-		Button(p, toggle+plugin.name, x+w-102, y+14, 80, 34, toggle, "", on, available && (on || configured != ""), func() {
-			a.command("reminderPluginConfigure", map[string]any{"id": plugin.id, "enabled": !on})
-		})
-		fieldWidth := min(float32(156), w-175)
-		textSig := ui.NewSignal(f.text)
-		ui.Effect(func() { f.text = textSig.Get() })
-		ti := ui.TextInput(textSig).Placeholder("1–1440 分钟")
-		input := ti.Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+78), style.Width(fieldWidth), style.Height(40), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(plugin.name + "间隔分钟数")
-		fieldStyle(&input, p)
-		if !available {
-			input.Disabled(true)
-		}
-		v, valid := reminderMinutes(f.text)
-		canSave := available && valid && strconv.Itoa(v) != configured
-		save := func() {
-			a.command("reminderPluginConfigure", map[string]any{"id": plugin.id, "minutes": v})
-		}
-		ti.OnSubmit(func() {
-			if curV, curValid := reminderMinutes(f.text); available && curValid && strconv.Itoa(curV) != configured {
-				a.command("reminderPluginConfigure", map[string]any{"id": plugin.id, "minutes": curV})
-			}
-		})
-		Label("分钟", x+30+fieldWidth, y+90, 12, s.OnSurfaceVariant, false, 32)
-		Button(p, "保存"+plugin.name+"间隔", x+70+fieldWidth, y+78, 76, 40, "保存", "", true, canSave, save)
-		if plugin.id == "hydration" {
-			a.hydrationPlanRows(p, x, y, w, value, available)
-		}
-		y += height + 12
-	}
-	return y + 22
-}
-func (a *App) setOverviewScrollPlugin(enabled bool) {
-	a.loadOverview()
-	a.overview.config.ScrollPlugin = enabled
-	if !enabled && a.overview.config.View == "scroll" {
-		a.cancelOverviewGesture()
-		a.overview.edit = false
-		a.overview.config.View = "cards"
-		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-		a.Scroll[PageHome] = *ui.NewScrollState()
-	}
-	a.saveOverview()
-}
-
-func (a *App) overviewPluginRow(x, y, w float32) float32 {
-	// 滚动视图已按产品决策彻底移除
-	_, _ = x, w
-	return y
-}
-func (a *App) pluginCard(r overviewRect) {
-	id := strings.TrimPrefix(r.key, "plugin:")
+func (a *App) pluginCard60(t *tokens60, key string, x, y, w, h float32) {
+	id := strings.TrimPrefix(key, "plugin:")
 	p := a.pluginByID(id)
-	s := &a.Palette.Scheme
 	title := stateString(p, id, "name")
-	a.cardHeader(r, title)
-	if !a.Shell60 {
-		IconButton(&a.Palette, "管理插件 "+id, r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.navigate(PagePlugins) })
-	}
+	card60(t, x, y, w, h, 16)
+	label60(title, x+20, y+16, 15, t.text, 600, w-96)
 	if p["enabled"] != true || stateString(p, "", "error") != "" {
-		Label("插件未启用或已移除", r.x+20, r.y+80, 13, s.OnSurfaceVariant, false, r.w-40)
+		label60("插件未启用或已移除", x+20, y+68, 13, t.secondary, 400, w-40)
 		return
 	}
-	a.drawPluginBlocks(id, pluginBlocks(p, "overview"), r.x+20, r.y+58, r.w-40, r.h-74)
+	a.drawPluginBlocks(id, pluginBlocks(p, "overview"), x+20, y+52, w-40, h-68)
 }
 func (a *App) drawPluginBlocks(pluginID string, blocks []any, x, y, w, h float32) {
 	s := &a.Palette.Scheme

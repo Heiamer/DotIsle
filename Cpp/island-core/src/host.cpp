@@ -1333,6 +1333,9 @@ struct Host {
             if (media && frame.live && frame.live->ready && !frame.live->failed && !frame.live->key.empty())
                 media->enqueue(action == WorkbenchAction::previous ? Control::previous : action == WorkbenchAction::next ? Control::next : Control::play, *frame.live);
             break;
+        case WorkbenchAction::like:
+            settings.send(L"favoriteTrack");
+            break;
         case WorkbenchAction::seek:
             if (media && frame.live && frame.live->canSeek && frame.duration > 0.f) {
                 frame.progress = accessibility::semanticSeekProgress(frame.progress, node);
@@ -2401,6 +2404,13 @@ struct Host {
         if (media && id > 5 && (id < 10 || id > 16)) return;
         switch (id) {
         case 1:
+            if (settings.tier == 0 && workbenchAvailable() && frame.activity &&
+                frame.activity->card != Card::notice &&
+                frame.activity->device == DeviceKind::none) {
+                openWorkbench();
+                settings.send(L"practiceClickExpand");
+                break;
+            }
             settings.tier = settings.tier==0 ? 2 : 0;
             opening = settings.tier!=0;
             frame.hover = Control::none;
@@ -2823,15 +2833,24 @@ struct Host {
         ReleaseCapture();
         dirty = true;
         if (!pressedStripTile.empty()) {
-            // 常驻长条按格点击：仅“可展开”格打开对应详情卡片；“仅翻页/纯展示”格不展开。
+            // 常驻模式开启时，点击长条任意区域直接打开新版常驻工作台（点待办/AI额度直达对应专页，其余打开首页）
             std::wstring tileId = std::move(pressedStripTile);
             pressedStripTile.clear();
             const bool expandable = std::exchange(pressedStripExpandable, false);
-            if (expandable && !card.persistent.globalClickThrough) {
-                opening = true;
-                hovering = false;
-                activity = Clock::now();
-                settings.send(L"stripExpand", tileId);
+            if (!card.persistent.globalClickThrough) {
+                if (workbenchAvailable()) {
+                    if (tileId == L"todo") frame.workbenchView.page = WorkbenchPage::todos;
+                    else if (tileId == L"ai_quota") frame.workbenchView.page = WorkbenchPage::quota;
+                    else frame.workbenchView.page = WorkbenchPage::home;
+                    frame.workbenchPreviousPage = frame.workbenchView.page;
+                    frame.workbenchPageMix = 1.f;
+                    openWorkbench();
+                } else if (expandable) {
+                    opening = true;
+                    hovering = false;
+                    activity = Clock::now();
+                    settings.send(L"stripExpand", tileId);
+                }
             }
             return;
         }
@@ -2950,7 +2969,7 @@ struct Host {
                 settings.send(L"activateApp",frame.live->source);
                 break;
             }
-            if (settings.tier!=0 || card.clickAnywhere || card.mini || (xpos>=10 && xpos<=40 && ypos>=6 && ypos<=36)) action(1);
+            if (settings.tier!=0 || card.clickAnywhere || card.mini || workbenchAvailable() || (xpos>=10 && xpos<=40 && ypos>=6 && ypos<=36)) action(1);
             break;
         }
         default: break;
@@ -3352,6 +3371,7 @@ struct Host {
                         const auto& card = *host->frame.activity;
                         for (const auto& tile : host->frame.stripTiles) {
                             if (xpos >= tile.x - 4.f && xpos <= tile.x + tile.width + 4.f && ypos >= 0.f && ypos <= host->frame.height) {
+                                if (host->workbenchAvailable() && !card.persistent.globalClickThrough) return HTCLIENT;
                                 if (!tile.isOverflow && persistent::isTileClickThrough(tile.interactMode, card.persistent.globalClickThrough))
                                     return HTTRANSPARENT;
                                 break;
@@ -3833,7 +3853,22 @@ struct Host {
             if (!frame.workbenchOpen && hoverEntering && now - hoverEnterAt >= std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600))) {
                 hoverEntering = false;
                 if (frame.hover == Control::surface && settings.tier == 0) {
-                    if (frame.persistentShape == persistent::Shape::TierS_Strip) {
+                    if (workbenchAvailable() && !frame.activity->persistent.globalClickThrough) {
+                        if (frame.persistentShape == persistent::Shape::TierS_Strip &&
+                            frame.stripHoverTile >= 0 && static_cast<size_t>(frame.stripHoverTile) < frame.stripTiles.size()) {
+                            const auto& tile = frame.stripTiles[static_cast<size_t>(frame.stripHoverTile)];
+                            if (tile.id == L"todo") frame.workbenchView.page = WorkbenchPage::todos;
+                            else if (tile.id == L"ai_quota") frame.workbenchView.page = WorkbenchPage::quota;
+                            else frame.workbenchView.page = WorkbenchPage::home;
+                        } else {
+                            frame.workbenchView.page = WorkbenchPage::home;
+                        }
+                        frame.workbenchPreviousPage = frame.workbenchView.page;
+                        frame.workbenchPageMix = 1.f;
+                        hovering = true;
+                        openWorkbench();
+                        settings.send(L"practiceHoverExpand");
+                    } else if (frame.persistentShape == persistent::Shape::TierS_Strip) {
                         if (frame.stripHoverTile >= 0 && static_cast<size_t>(frame.stripHoverTile) < frame.stripTiles.size()) {
                             const auto& tile = frame.stripTiles[static_cast<size_t>(frame.stripHoverTile)];
                             if (tile.interactMode == persistent::InteractMode::Expandable && !frame.activity->persistent.globalClickThrough) {
@@ -3873,6 +3908,21 @@ struct Host {
                         opening = false;
                         activity = now;
                         dirty = true;
+                        settings.send(L"practiceHoverCollapse");
+                    }
+                }
+            } else if (frame.workbenchOpen && hovering && !frame.workbenchPinned && !workbenchComposing &&
+                       !menuLifecycle.isMenuActive() && hoverLeaving &&
+                       now - hoverLeaveAt >= std::chrono::milliseconds(std::clamp(pcfgNow.collapseDelayMs, 200, 1500))) {
+                POINT cur{};
+                if (GetCursorPos(&cur) && ScreenToClient(window, &cur)) {
+                    const float sc = render_lifecycle::dpiScale(dpi);
+                    if (workbenchInputAt(window, cur.x / sc, cur.y / sc)) {
+                        hoverLeaveAt = now;
+                    } else {
+                        hoverLeaving = false;
+                        hovering = false;
+                        closeWorkbench(false, false);
                         settings.send(L"practiceHoverCollapse");
                     }
                 }
@@ -4943,7 +4993,7 @@ struct Host {
                         MONITORINFO monitor{sizeof(monitor)};
                         if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &monitor))
                             limit = std::min(limit, static_cast<float>(monitor.rcWork.right - monitor.rcWork.left) / render_lifecycle::dpiScale(dpi) - 28.f);
-                        destination = std::min(WorkbenchLayout::widthFor(frame.workbenchView.page), std::max(120.f, limit));
+                        destination = std::min(WorkbenchLayout::displayWidthFor(frame.workbenchView.page), std::max(120.f, limit));
                         depth = destination * WorkbenchLayout::heightFor(frame.workbenchView.page) / WorkbenchLayout::widthFor(frame.workbenchView.page);
                     }
                     else if (card.workbench && tier == 0 && !frame.hiddenStrip && !hiddenMini && !card.mini && !isEdgePeekTop && !isCompactOsd && !isCompactDevice &&

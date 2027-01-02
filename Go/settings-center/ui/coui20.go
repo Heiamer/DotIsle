@@ -60,9 +60,9 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 		count += len(group.items)
 	}
 
-	footH, sponsorReserve, sepH := float32(58), float32(78), float32(34)
+	footH, sponsorReserve, sepH := float32(58), float32(84), float32(34)
 	if folded {
-		footH, sponsorReserve, sepH = 92, 46, 12
+		footH, sponsorReserve, sepH = 92, 82, 12
 	}
 	const pinnedPitch float32 = 42
 	pinned := []navItem60{{PageModules60, "功能中心", "widgets"}, {PageSettings, "通用设置", "settings"}}
@@ -160,13 +160,27 @@ func (a *App) sideNavGroups60() []navGroup60 {
 	return groups
 }
 
-// sidebarSponsorCard60 在左侧导航栏「通用设置」正上方展示精致的赞助支持卡片，点击唤起原生双码赞助弹窗。
+// sidebarSponsorCard60 在左侧导航栏底部以克制双单行入口呈现「意见与反馈」与「赞助支持点屿」。
 func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 	if folded {
-		btn := ui.ButtonBase().Key("side20-sponsor").Style(
-			s.Position(s.Absolute), s.Left(8), s.Top(y+4), s.Width(sideW-17), s.Height(36),
+		fb := ui.ButtonBase().Key("side20-feedback").Style(
+			s.Position(s.Absolute), s.Left(10), s.Top(y+4), s.Width(sideW-21), s.Height(36),
 			s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(AlphaCol(0xF59E0B, 0.14)), s.Hover(s.Background(AlphaCol(0xF59E0B, 0.24))),
+			s.Background(s.Transparent), s.Hover(s.Background(hoverFill60(t))),
+			s.Pressed(s.Scale(0.95)), poseOnlySnappy,
+		).Label("意见与反馈").Tooltip("意见与反馈 · 打开点屿官方反馈问卷")
+		fb.OnClick(func() {
+			playOpenCue()
+			a.openFeedbackPage60()
+		})
+		fb.Children(func() {
+			icon60("mail", (sideW-21-17)/2, (36-17)/2, 17, t.blue).IgnoreInput(true)
+		})
+
+		btn := ui.ButtonBase().Key("side20-sponsor").Style(
+			s.Position(s.Absolute), s.Left(10), s.Top(y+42), s.Width(sideW-21), s.Height(36),
+			s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(s.Transparent), s.Hover(s.Background(hoverFill60(t))),
 			s.Pressed(s.Scale(0.95)), poseOnlySnappy,
 		).Label("赞助支持点屿").Tooltip("赞助支持点屿 · 请开发者喝杯咖啡")
 		btn.OnClick(func() {
@@ -175,27 +189,42 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 			a.Refresh()
 		})
 		btn.Children(func() {
-			icon60("favorite", (sideW-17-17)/2, (36-17)/2, 17, 0xF59E0B).IgnoreInput(true)
+			icon60("favorite", (sideW-21-17)/2, (36-17)/2, 17, 0xF59E0B).IgnoreInput(true)
 		})
 		return
 	}
 
-	cardW := sideW - 20
-	const cardH float32 = 66
-	bg := AlphaCol(0xF59E0B, 0.08)
-	hoverBg := AlphaCol(0xF59E0B, 0.14)
-	borderCol := AlphaCol(0xF59E0B, 0.28)
-	if a.Palette.Dark {
-		bg = AlphaCol(0xF59E0B, 0.12)
-		hoverBg = AlphaCol(0xF59E0B, 0.20)
-		borderCol = AlphaCol(0xF59E0B, 0.34)
+	const padX float32 = 12
+	itemW, itemH := sideW-padX*2-1, float32(36)
+	fbSelected := a.Page == PageSettings && settingLeaf(a.SettingsTab) == tabFeedback60
+	fb := ui.ButtonBase().Key("side20-feedback").Style(
+		s.Position(s.Absolute), s.Left(padX), s.Top(y+4), s.Width(itemW), s.Height(itemH),
+		s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent), s.Hover(s.Background(hoverFill60(t))),
+		s.Pressed(s.Scale(0.98)), poseOnlySnappy,
+	).Label("意见与反馈").Tooltip("直达点屿官方腾讯反馈问卷")
+	if fbSelected {
+		fb.Style(s.Background(activeFill60(t)))
 	}
+	fb.OnClick(func() {
+		playOpenCue()
+		a.openFeedbackPage60()
+	})
+	fb.Children(func() {
+		ink := t.secondary
+		weight := 500
+		if fbSelected {
+			ink, weight = t.blue, 600
+		}
+		icon60("mail", 11, (itemH-17)/2, 17, t.blue).IgnoreInput(true)
+		label60("意见与反馈", 40, (itemH-18)/2, 13, ink, weight, itemW-52).IgnoreInput(true)
+	})
+
 	card := ui.ButtonBase().Key("side20-sponsor").Style(
-		s.Position(s.Absolute), s.Left(10), s.Top(y+4), s.Width(cardW), s.Height(cardH),
-		s.Radius(12), s.Cursor(s.CursorPointer),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
-		s.Hover(s.Background(hoverBg)), s.Pressed(s.Scale(0.98)),
-		poseOnlySnappy,
+		s.Position(s.Absolute), s.Left(padX), s.Top(y+42), s.Width(itemW), s.Height(itemH),
+		s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent), s.Hover(s.Background(hoverFill60(t))),
+		s.Pressed(s.Scale(0.98)), poseOnlySnappy,
 	).Label("赞助支持点屿").Tooltip("点击查看支付宝 / 微信赞赏码与答谢名单")
 	card.OnClick(func() {
 		playOpenCue()
@@ -203,14 +232,8 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 		a.Refresh()
 	})
 	card.Children(func() {
-		ui.Box().Style(
-			s.Position(s.Absolute), s.Left(12), s.Top(16), s.Width(34), s.Height(34), s.Radius(10),
-			s.Background(AlphaCol(0xF59E0B, 0.18)),
-		).IgnoreInput(true).Children(func() {
-			icon60("favorite", 8.5, 8.5, 17, 0xF59E0B).IgnoreInput(true)
-		})
-		label60("赞助支持点屿", 56, 13, 13, t.text, 600, cardW-66).IgnoreInput(true)
-		label60("请开发者喝杯咖啡 ›", 56, 34, 11.5, t.secondary, 400, cardW-66).IgnoreInput(true)
+		icon60("favorite", 11, (itemH-17)/2, 17, 0xF59E0B).IgnoreInput(true)
+		label60("赞助支持点屿", 40, (itemH-18)/2, 13, t.secondary, 500, itemW-52).IgnoreInput(true)
 	})
 }
 
@@ -309,13 +332,15 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW, pitch
 		c := ui.Current()
 		springKey := fmt.Sprintf("side20-pill-%d", items[0].page)
 		// Spring the row, not the position: the group itself moves with the window height.
-		pillY := y + pitch*namedSpringValue(springKey, float32(selectedIdx), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box().Style(
+		rowPos := namedSpringValue(springKey, float32(selectedIdx), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		rowPos = clampF32(rowPos, 0, float32(len(items)-1))
+		pillY := y + pitch*rowPos
+		ui.Box().Key(springKey+"-bg").Style(
 			s.Position(s.Absolute), s.Left(padX), s.Top(pillY), s.Width(itemW), s.Height(itemH),
 			s.Radius(themes.RadiusControl60), s.Background(activeFill60(t)),
 		).IgnoreInput(true)
 		if !folded {
-			ui.Box().Style(
+			ui.Box().Key(springKey+"-bar").Style(
 				s.Position(s.Absolute), s.Left(padX), s.Top(pillY+10), s.Width(3), s.Height(itemH-20),
 				s.Radius(1.5), s.Background(Col(t.blue)),
 			).IgnoreInput(true)
@@ -478,7 +503,7 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openSettings(TabRoot)
 		}},
-		{"灵动岛", "实时预览、外观圆角、顶距与上岛模块编排", "灵动岛 预览 形态 迷你 圆角 顶距 全屏", "页面", func() {
+		{"灵动岛", "实时预览、外观圆角、顶距与上岛模块编排", "灵动岛 预览 形态 圆角 顶距 全屏", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageIsland60)
 		}},
@@ -497,6 +522,10 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(tabIslandProgressStyles)
+		}},
+		{"意见与反馈", "打开官方腾讯问卷反馈问题与建议，并支持一键复制脱敏环境信息", "意见 反馈 问卷 bug 建议 腾讯问卷", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.openFeedbackPage60()
 		}},
 		{"配置备份与恢复", "导出脱敏 JSON 备份、SHA-256 校验恢复或带自动回滚点的恢复出厂设置", "备份 导出 导入 恢复 重置 出厂设置 回滚 JSON", "设置", func() {
 			a.topSearchQuery20 = ""
@@ -567,7 +596,7 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			action: func() {
 				a.topSearchQuery20 = ""
 				a.openSettingsSearchMatch(tTab)
-				if a.Shell60 && tTab == 4 {
+				if tTab == 4 {
 					a.revealGeneralSearch60(q)
 				}
 			},

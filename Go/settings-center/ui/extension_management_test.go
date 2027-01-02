@@ -3,12 +3,9 @@ package ui
 import (
 	"context"
 	"os"
-	"path/filepath"
-	"slices"
 	"testing"
 
 	"dotisle/settings/mailbox"
-	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -127,14 +124,13 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 		t.Fatal("enabled widgets must be discoverable in both searches")
 	}
 	a.widgetEditor = &widgetEditorState{}
-	a.overviewEditor = &overviewEditorState{}
 	a.widgetGalleryExamples(a.now60())
 	a.widgetLibraryState()
 	a.openSettings(tabExtensions)
 	settings["WidgetSystemEnabled"] = false
 	a.ApplyPacket(packet, true, "")
 	a.closeSettings()
-	if a.Page != PageIsland60 || a.widgetEditor != nil || a.overviewEditor != nil ||
+	if a.Page != PageIsland60 || a.widgetEditor != nil ||
 		a.widgetExamples != nil || a.widgetLibrary != nil || a.widgetSizes != nil {
 		t.Fatal("disabling must discard widget editors and previews and leave the widget page")
 	}
@@ -160,44 +156,6 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	openWidgetCard()
 	if a.Page != PageWidgets || len(a.paletteMatches()) == 0 || len(a.searchSettings("小组件系统", nil)) != 1 {
 		t.Fatal("widget page and searches must return after enabling")
-	}
-}
-
-func TestWidgetExtensionFiltersOverviewWithoutChangingSavedLayout(t *testing.T) {
-	RegisterFonts()
-	a := newTestApp(t)
-	a.Page = PageHome
-	layout := prefs.DefaultOverview()
-	layout.Cards = []string{"widgets", "widget:weather", "todos"}
-	path := filepath.Join(a.Data, "center-overview.json")
-	if err := prefs.SaveOverview(path, layout); err != nil {
-		t.Fatal(err)
-	}
-	settings := map[string]any{"WidgetSystemEnabled": false, "MailExtensionEnabled": false}
-	if err := os.WriteFile(filepath.Join(a.Data, "settings.json"), []byte(`{"WidgetSystemEnabled":false}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a.LoadStartupSettings()
-	if a.extensionEnabled(PageWidgets) {
-		t.Fatal("disabled widgets were visible before the first snapshot")
-	}
-	a.ApplyPacket(map[string]any{"settings": settings}, true, "")
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !slices.Equal(a.overview.config.Cards, []string{"todos"}) {
-		t.Fatalf("disabled overview retained widget tiles: %v", a.overview.config.Cards)
-	}
-	if _, ok := tt.Find("概览管理桌面组件"); ok {
-		t.Fatal("disabled overview kept the widget shortcut")
-	}
-	settings["WidgetSystemEnabled"] = true
-	a.ApplyPacket(map[string]any{"settings": settings}, true, "")
-	tt.Frame()
-	if !slices.Equal(a.overview.config.Cards, layout.Cards) {
-		t.Fatalf("enabled overview did not restore saved cards: %v", a.overview.config.Cards)
-	}
-	if _, ok := tt.Find("概览管理桌面组件"); !ok {
-		t.Fatal("enabled overview did not restore the widget shortcut")
 	}
 }
 

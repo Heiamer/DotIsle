@@ -28,54 +28,6 @@ func TestDefaultPaletteIsIndependent(t *testing.T) {
 	}
 }
 
-// Both sidebar forms must remain clickable after page tree sizes change.
-func TestDefaultSidebarNavigation(t *testing.T) {
-	for _, width := range []int{900, 1200} {
-		a := newTestApp(t)
-		a.State["pendingPage"] = ""
-		tt := ui.NewTester(a.View, float32(width), float32(800))
-		tt.Frame()
-		for _, page := range []int{PageTodos, PageFocus, PageNotifications, PageSettings, PageHome, PageHome} {
-			if err := tt.Click("打开导航"); err != nil {
-				t.Fatal("menu button unavailable")
-			}
-			tt.Frame()
-			r, ok := tt.Find("切换到" + Pages[page])
-			if !ok {
-				t.Fatalf("%d: missing navigation %s", width, Pages[page])
-			}
-			tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-			tt.Frame()
-			if a.Page != page || a.navigationOpen {
-				t.Fatalf("%d: sidebar did not navigate to %s", width, Pages[page])
-			}
-			if page == PageSettings {
-				if err := tt.Click("关闭设置"); err != nil {
-					t.Fatal(err)
-				}
-				tt.Frame()
-				if a.Page != PageNotifications {
-					t.Fatal("settings did not return to the current page")
-				}
-			}
-		}
-	}
-}
-
-func TestDefaultOverviewUsesNativeTimerFields(t *testing.T) {
-	a := newTestApp(t)
-	a.State["timers"] = []any{map[string]any{
-		"id": "timer-test", "mode": "pomodoro", "focus": float64(1500),
-		"rest": float64(300), "phase": "focus", "elapsedMs": float64(60000),
-		"round": float64(1), "rounds": float64(4), "running": true,
-	}}
-	tt := ui.NewTester(a.View, 1200, 800)
-	tt.Frame()
-	if !tt.HasText("24:00") || !tt.HasText("暂停专注") {
-		t.Fatal("overview must render the actual native timer, including its action")
-	}
-}
-
 func TestDarkToggleUsesResolvedAppearance(t *testing.T) {
 	a := newTestApp(t)
 	a.settings()["SettingsTheme"] = "Dark"

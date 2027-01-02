@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -66,10 +65,10 @@ func TestCommandFailuresAndModuleExitAcknowledgement(t *testing.T) {
 func TestRepeatedPendingPageAfterAcknowledgement(t *testing.T) {
 	a := newTestApp(t)
 	a.ApplyPacket(map[string]any{"pendingPage": "island"}, true, "")
-	a.Page = PageTodos
+	a.Page = PageFocus60
 	a.ApplyPacket(map[string]any{"pendingPage": nil}, true, "")
 	a.ApplyPacket(map[string]any{"pendingPage": "island"}, true, "")
-	if a.Page != PageSettings || a.SettingsTab != TabIslandFirst {
+	if a.Page != PageIsland60 {
 		t.Fatal("a repeated tray request must reopen its destination after pageSeen")
 	}
 }
@@ -90,26 +89,18 @@ func TestMusicUsesNativeSettingsReply(t *testing.T) {
 	if fraction != 0.25 || duration != 240 {
 		t.Fatalf("progress = %v / %v, want 0.25 / 240", fraction, duration)
 	}
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-	tt := ui.NewTester(func() { a.deckLyrics(&a.Palette, 0, 0, 600, 200) }, 600, 200)
-	tt.Frame()
-	if !tt.HasText("这一句歌词") || !tt.HasText("译文") {
-		t.Fatal("the music card must render the native lyricFrame")
+	if frame := a.lyricFrame(); stateString(frame, "", "currentLine") != "这一句歌词" || stateString(frame, "", "currentTranslation") != "译文" {
+		t.Fatal("lyricFrame must expose native lines")
 	}
 }
 
 func TestTodoModalRenderedOnce(t *testing.T) {
 	a := newTestApp(t)
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Shell60 = true
+	a.Page = PageFocus60
 	a.openTodoDialog("")
 	t.Cleanup(func() { todoDialogDraft.initialized = false })
-	tt := ui.NewTester(func() {
-		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
-		root.Children(func() {
-			a.todosPage(0, 0, 900)
-			a.dialogViews(900, 720)
-		})
-	}, 900, 720)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	count := 0
 	for _, text := range tt.Texts() {

@@ -20,8 +20,10 @@ func TestClickReleaseAndCancel(t *testing.T) {
 	}
 	a.Refresh()
 	tt.Frame()
+	a.Scroll[PageIsland60].ScrollTo(0, 280)
+	tt.Frame()
 	for _, action := range []string{"cancel", "outside", "blur", "release", "release", "release"} {
-		r, found := tt.Find("弹跳")
+		r, found := tt.Find("下一个逐字动效")
 		if !found {
 			t.Fatal("missing control")
 		}
@@ -57,16 +59,20 @@ func TestClickReleaseAndCancel(t *testing.T) {
 // A physical press and release are separated by render ticks and IPC packets.
 // Tester.Click batches both edges and cannot catch a lost target between them.
 func TestClickAcrossRefresh(t *testing.T) {
-	for _, label := range []string{"灵动岛", "逐字高亮", "功能中心", "弹跳", "展开"} {
+	for _, label := range []string{"灵动岛", "逐字高亮", "功能中心", "下一个逐字动效", "展开"} {
 		t.Run(label, func(t *testing.T) {
 			a, tt := navigationTester60(t)
 			tt.SetPreferences(ui.Preferences{TextScale: 1})
 			if label == "展开" {
 				a.navigate(PageIsland60)
-			} else if label == "逐字高亮" || label == "弹跳" {
+			} else if label == "逐字高亮" || label == "下一个逐字动效" {
 				a.showIslandGroup60(islandMotionStage60, 0)
 			}
 			tt.Frame()
+			if label == "下一个逐字动效" {
+				a.Scroll[PageIsland60].ScrollTo(0, 280)
+				tt.Frame()
+			}
 			tt.Advance(time.Second)
 			tt.Frame()
 			r, ok := tt.Find(label)
@@ -94,7 +100,7 @@ func TestClickAcrossRefresh(t *testing.T) {
 				hit = a.Page == PageModules60
 			case "逐字高亮":
 				hit = a.musicStage.demo[0] != nil
-			case "弹跳":
+			case "下一个逐字动效":
 				hit = a.musicStage.wordPreview == "Bounce"
 			case "展开":
 				hit = a.islandPreview60 == 2

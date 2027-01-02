@@ -37,14 +37,17 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 			tt.Frame()
 			islandClick60(t, tt, "模块")
 			tt.Frame()
-			if tt.HasText("屏幕小条") || !tt.HasText("上岛模块与顺序") {
+			if tt.HasText("精简刘海胶囊") || !tt.HasText("上岛模块与顺序") {
 				t.Fatal("module group must hold the modules only")
 			}
 			islandClick60(t, tt, "常驻显示")
 			tt.Frame()
-			if !tt.HasText("屏幕小条") || tt.HasText("更多设置") {
-				t.Fatal("resident group must hold the strip and all its options")
+			if !tt.HasText("常驻模式") || tt.HasText("更多设置") {
+				t.Fatal("resident group must hold the persistent mode controls")
 			}
+			// 展开「侧边与任务栏进阶选项」以验证导航离开滚动页后自动重置滚动位置
+			islandClick60(t, tt, "展开选项")
+			tt.Frame()
 			a.Scroll[PageIsland60].ScrollTo(0, 100)
 			tt.Frame()
 			if a.Scroll[PageIsland60].Y() == 0 {
@@ -63,7 +66,7 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 				islandClick60(t, tt, "多屏与交互")
 			}
 			tt.Frame()
-			if a.Page != PageIsland60 || a.islandBaseTab != 2 || a.Scroll[PageIsland60].Y() != 0 || !tt.HasText("多显示器与副屏灵动岛") || a.islandAdvSubTab != 0 || tt.HasText("屏幕小条") {
+			if a.Page != PageIsland60 || a.islandBaseTab != 2 || a.Scroll[PageIsland60].Y() != 0 || !tt.HasText("多显示器与副屏灵动岛") || a.islandAdvSubTab != 0 || tt.HasText("静息形态") {
 				t.Fatalf("not at advanced/130: page=%d tab=%d y=%v %v", a.Page, a.islandBaseTab, a.Scroll[PageIsland60].Y(), tt.Texts())
 			}
 			recordUIFixFrame(t, "advanced-"+route, tt)
@@ -79,20 +82,6 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 			}
 			target = b
 		})
-	}
-}
-
-func TestIslandGroupsLegacyMore60(t *testing.T) {
-	a := newTestApp(t)
-	a.Shell60 = false
-	tok := theme60(&a.Palette)
-	tt := ui.NewTester(a.viewDynamic(func() { a.islandPersistent60(&tok, 0, 0, 900) }), 920, 1500)
-	tt.Frame()
-	if err := tt.Click("更多设置"); err != nil {
-		t.Fatal(err)
-	}
-	if a.Page != PageSettings || a.SettingsTab != 130 {
-		t.Fatalf("legacy page=%d tab=%d", a.Page, a.SettingsTab)
 	}
 }
 
@@ -112,7 +101,7 @@ func TestIslandGroupsAdvancedTargets60(t *testing.T) {
 	}{
 		{"外观", "随歌词调整灵动岛宽度", 3, 0},
 		{"展开细节", "固定颜色", 3, 1},
-		{"动效", "计时运行光晕", islandMotionStage60, 0},
+		{"动效", "换行动效", islandMotionStage60, 0},
 		{"交互", "副屏灵动岛", 2, 0},
 	} {
 		a.Scroll[PageIsland60].ScrollTo(0, 0)

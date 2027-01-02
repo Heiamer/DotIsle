@@ -4,7 +4,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -63,41 +62,6 @@ func quotaNeedsAuth60(status string) bool {
 		}
 	}
 	return false
-}
-
-func quotaDetailText60(row map[string]any) string {
-	if metrics, ok := row["metrics"].([]any); ok && len(metrics) > 0 {
-		metric, _ := metrics[0].(map[string]any)
-		if token, ok := metric["tokenQuota"].(map[string]any); ok {
-			remaining, _ := stateFloat(token, "remaining")
-			total, _ := stateFloat(token, "total")
-			return quotaCompactNumber60(remaining) + " / " + quotaCompactNumber60(total) + " Tokens"
-		}
-		if value := stateString(metric, "", "value"); value != "" {
-			return value
-		}
-	}
-	if status := stateString(row, "", "status"); status != "" {
-		return status
-	}
-	return "等待更新"
-}
-
-func quotaCompactNumber60(value float64) string {
-	units := []struct {
-		size   float64
-		suffix string
-	}{{1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"}}
-	for _, unit := range units {
-		if value >= unit.size {
-			scaled := value / unit.size
-			if scaled >= 10 {
-				return fmt.Sprintf("%.0f%s", scaled, unit.suffix)
-			}
-			return fmt.Sprintf("%.1f%s", scaled, unit.suffix)
-		}
-	}
-	return fmt.Sprintf("%.0f", value)
 }
 
 // quotaProviderCap 表示由 C++ aiQuota.catalog 下发的单一事实能力元数据。

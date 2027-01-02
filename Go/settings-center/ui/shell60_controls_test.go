@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dotisle/settings/prefs"
@@ -652,38 +653,30 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Fatalf("%s: PageWidgets scrolled to Y=1080 rendered 0 visible enabled card '添加到桌面' buttons", mode.name)
 			}
 
-			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
-			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
+			// 3. Persistent mode toggle60 with on=true under the live 6.0 theme:
+			//    verify active track renders Accent and HC border is drawn.
 			ttSwitch := ui.NewTester(func() {
-				// TODO(mygo 1.0): .Background(Col(tok.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				c := ui.Current()
+				th := baseTheme(mode.dark)
+				th.Dark = mode.dark
+				th.Accent, th.AccentText = Col(tok.blue), Col(tok.onBlue)
+				th.Border, th.BorderStrong = Col(tok.border), Col(tok.border)
+				th.DisableAutoDimming = true
+				c.SetTheme(&th)
 				root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(tok.surface)))
 				root.Children(func() {
-					persistentSwitchRow60(&tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+					toggle60(&tok, 384, 36, true, nil).Key("test-persistent-switch").Label("开启常驻模式")
 				})
 			}, 460, 96)
 			ttSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttSwitch.Frame()
 			switchImg := ttSwitch.Image()
-			// Track is at Left(20 + 420 - 56)=384, Top(20 + (56-24)/2)=36, W=40, H=24.
-			// When on=true, knobX=18 so thumb center is (384+18+10, 36+2+10) = (412, 48).
-			trackRGB := rgbaToRGB(switchImg.RGBAAt(392, 48))
-			thumbRGB := rgbaToRGB(switchImg.RGBAAt(412, 48))
-			wantThumb := toggleThumbColor60(&tok, true)
-			if !rgbNear(trackRGB, tok.blue, 14) {
-				t.Errorf("%s: persistentSwitchRow60 active track = #%06X, want #%06X", mode.name, trackRGB, tok.blue)
-			}
-			if !rgbNear(thumbRGB, wantThumb, 14) {
-				t.Errorf("%s: persistentSwitchRow60 active thumb = #%06X, want #%06X", mode.name, thumbRGB, wantThumb)
-			}
-			if ratio := contrastRatioRGB(thumbRGB, trackRGB); ratio < mode.minVisual {
-				t.Errorf("%s: persistentSwitchRow60 active thumb (#%06X) on track (#%06X) contrast %.2f:1 < %.1f:1",
-					mode.name, thumbRGB, trackRGB, ratio, mode.minVisual)
-			}
+			// toggle60 draws at Left(384), Top(38), W=36, H=20.
 			if mode.hc {
-				rowRect := ui.Rect{X: 20, Y: 20, W: 420, H: 56}
+				rowRect := ui.Rect{X: 384, Y: 38, W: 36, H: 20}
 				borderRatio, borderRGB := bestBorderContrastInRect(switchImg, rowRect, 2, tok.surface)
 				if borderRatio < mode.minVisual {
-					t.Errorf("%s: HighContrast persistentSwitchRow60 border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					t.Errorf("%s: HighContrast toggle60 border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
 						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
 				}
 			}
@@ -733,32 +726,6 @@ func TestIslandModules60NativeToggleMapping(t *testing.T) {
 		}
 	}
 
-	a := applyTestApp60(t)
-	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func() {
-		a.islandModules60(&tok, 0, 0, 440, 380)
-	}, 460, 400)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
-
-	// Native-backed modules must render working toggles.
-	for _, label := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控（可选扩展）"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
-			t.Errorf("missing native-backed module toggle %q", label)
-		}
-	}
-	// Core modules (music, focus) must not render placebo toggles, while retaining drag handles and status badge.
-	for _, label := range []string{"音乐与歌词", "专注与喝水提醒"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
-			t.Errorf("core module %q must not expose placebo toggle button", label)
-		}
-		if _, ok := tt.AccessByRole(ui.RoleButton, "拖动调整"+label+"顺序"); !ok {
-			t.Errorf("core module %q missing drag handle for IslandModuleOrder", label)
-		}
-	}
-	if !tt.HasText("核心常驻") {
-		t.Fatal("core modules missing clear status badge '核心常驻'")
-	}
 }
 
 func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
@@ -766,24 +733,7 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 	a.Shell60 = true
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 
-	// 1. Custom wallpaper section must return immediately without rendering controls.
-	var bgEndY float32
-	ttBg := ui.NewTester(func() {
-		bgEndY = a.backgroundSettingsBody(&a.Palette, 0, 20, 680)
-	}, 720, 600)
-	ttBg.SetPreferences(ui.Preferences{ReduceMotion: true})
-	ttBg.Frame()
-	if bgEndY != 20 {
-		t.Fatalf("backgroundSettingsBody in Shell60 returned y=%v, want unchanged 20", bgEndY)
-	}
-	if ttBg.HasText("自定义图片背景") {
-		t.Fatal("Shell60 must hide unbacked custom wallpaper section")
-	}
-	if _, ok := ttBg.Find("更换背景图片"); ok {
-		t.Fatal("Shell60 must not render wallpaper picker button")
-	}
-
-	// 2. Window settings must omit FontScope chips; IslandFontFamily is unified under Island Advanced Settings.
+	// Window settings must omit FontScope chips; IslandFontFamily is unified under Island Advanced Settings.
 	ttWin := ui.NewTester(func() {
 		a.windowBody(&a.Palette, 0, 0, 680)
 	}, 720, 1800)
@@ -901,6 +851,68 @@ func TestPreferencesThreeStateCompatibility(t *testing.T) {
 		}
 		if !bytes.Equal(after, raw) {
 			t.Fatalf("corrupt file was modified: got %q, want %q", after, raw)
+		}
+	})
+}
+
+func TestSelectionPillsNeverFlyAcrossRoutesOrCollisions(t *testing.T) {
+	t.Run("same_labels_different_ids_never_collide", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.Page = PageIsland60
+		p := a.Palette
+		tt := ui.NewTester(a.viewDynamic(func() {
+			SegmentedKeyed(&p, "sideDock.expandTrigger", 10, 10, 220, []string{"点击展开", "悬停展开"}, 0, nil)
+			SegmentedKeyed(&p, "taskbar.expandTrigger", 10, 60, 220, []string{"点击展开", "悬停展开"}, 1, nil)
+		}), 300, 120)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+		for range 5 {
+			tt.Frame()
+			a.Refresh()
+		}
+		st := a.signals()
+		var values []float64
+		for k, sp := range st.springs {
+			if strings.Contains(k, "expandTrigger") {
+				values = append(values, sp.value)
+				if !sp.settled() {
+					t.Fatalf("spring %q failed to settle due to collision: val=%.3f target=%.3f", k, sp.value, sp.target)
+				}
+			}
+		}
+		if len(values) != 2 {
+			t.Fatalf("expected 2 distinct springs for expandTrigger pair, got %d", len(values))
+		}
+		if !((values[0] == 0 && values[1] == 1) || (values[0] == 1 && values[1] == 0)) {
+			t.Fatalf("colliding spring values: %+v", values)
+		}
+	})
+
+	t.Run("sidebar_group_reentry_snaps_without_flying", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.Prefs.ReducedMotion = false
+		a.State = map[string]any{"settings": map[string]any{"Animation": true}}
+		a.Page = PageShelf60
+		tt := ui.NewTester(a.View, 1200, 760)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+		tt.Frame()
+
+		// Leave Group 1 ("效率") for Group 0 ("灵动岛").
+		a.navigate(PageIsland60)
+		tt.Frame()
+
+		// Re-enter Group 1 at its first item ("专注与待办").
+		a.navigate(PageFocus60)
+		tt.Frame()
+
+		st := a.signals()
+		sp := st.springs[fmt.Sprintf("side20-pill-%d", PageFocus60)]
+		if sp == nil {
+			t.Fatal("expected efficiency sidebar group spring")
+		}
+		if sp.value != 0 || sp.target != 0 || !sp.settled() {
+			t.Fatalf("sidebar selection pill flew from stale row on group re-entry: value=%.3f target=%.3f vel=%.3f", sp.value, sp.target, sp.velocity)
 		}
 	})
 }

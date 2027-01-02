@@ -646,7 +646,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
         addCardButton(L"dotisle.resident.todo", L"新建待办", btns[1].first, btns[1].second);
         addCardButton(L"dotisle.resident.center", L"设置中心", btns[2].first, btns[2].second);
     } else if (card.card == Card::quota || card.card == Card::calendar) {
-        const auto btns = ActivityLayout::quotaButtons(cardW, cardH);
+        const auto btns = (card.card == Card::quota) ? ActivityLayout::quotaHeaderButtons(cardW) : ActivityLayout::quotaButtons(cardW, cardH);
         if (!card.primary.empty()) {
             addCardButton(L"dotisle.action.primary",
                           actionLabelForCommand(card.primary, card.card == Card::quota ? L"主操作" : L"查看日程"),
@@ -767,6 +767,7 @@ inline std::wstring workbenchActionName(WorkbenchAction action, const IslandAcce
     case WorkbenchAction::previous: return L"上一首";
     case WorkbenchAction::play: return snap.playing ? L"暂停播放" : L"播放";
     case WorkbenchAction::next: return L"下一首";
+    case WorkbenchAction::like: return snap.liked ? L"取消收藏" : L"收藏";
     case WorkbenchAction::seek: return L"播放进度";
     case WorkbenchAction::edit: return L"工作台速记";
     case WorkbenchAction::add: return L"添加普通待办";

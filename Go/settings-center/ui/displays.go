@@ -45,7 +45,7 @@ func (a *App) islandDisplayPicker(x, y, w, h float32) {
 	choices := displayChoices(a.State)
 	selected, label := displaySelection(choices, a.islandString("Display", ""))
 	singlePrimaryOnly := len(choices) == 1 && choices[0].primary
-	ui.PopoverMenuButton(label, func(m *ui.Menu) {
+	a.popoverMenu60("island-display-picker", label, "显示器 · "+label, func(m *ui.Menu) {
 		m.Item("主显示器（默认）").Checked(selected == "" || (singlePrimaryOnly && selected == choices[0].id)).OnClick(func() {
 			a.pushNative("Display", "")
 		})
@@ -58,7 +58,7 @@ func (a *App) islandDisplayPicker(x, y, w, h float32) {
 				a.pushNative("Display", display.id)
 			})
 		}
-	}).Label("显示器 · "+label).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
+	}).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
 }
 
 func widgetDisplayLabel(choices []displayChoice, widget map[string]any) string {

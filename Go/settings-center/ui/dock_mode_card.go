@@ -77,10 +77,6 @@ func (a *App) pushNoLyricFields(fields map[string]string) {
 	a.pushNestedField("taskbar", "noLyricDisplay", cur)
 }
 
-func (a *App) pushNoLyricField(field, val string) {
-	a.pushNoLyricFields(map[string]string{field: val})
-}
-
 func (a *App) noLyricPolicy(field, def string) string {
 	if nl, ok := a.nestedObj("taskbar")["noLyricDisplay"].(map[string]any); ok {
 		if v, ok := nl[field].(string); ok && v != "" {
@@ -111,10 +107,7 @@ func (a *App) dockAndIdleCards(p *Palette, x, y, w float32) float32 {
 	}
 	floatingOn := a.islandBool("Floating", false)
 	dragSide := !floatingOn && a.islandBool("dragToSideDock", true)
-	card1H := float32(104 + settingToggleH*2)
-	if a.Shell60 {
-		card1H -= settingToggleH
-	}
+	card1H := float32(104 + settingToggleH)
 	settingCard(x, y, w, card1H, s.Container)
 	Label("显示形态", x+24, y+15, 15, s.OnSurface, true, w-48)
 	SegmentedKeyed(p, "dockMode", x+24, y+50, w-48, []string{"灵动岛（顶部 / 贴边自适应）", "任务栏嵌入"}, modeIdx, func(i int) {
@@ -134,15 +127,6 @@ func (a *App) dockAndIdleCards(p *Palette, x, y, w float32) float32 {
 		dragDetail, x+16, rowY, w-32, dragSide, func() {
 			a.pushNative("dragToSideDock", !dragSide)
 		})
-	if !a.Shell60 {
-		rowY += settingToggleH
-		settingSeparator(p, x+16, rowY, w-32)
-		hideFull := a.islandBool("HideIslandWhenFullscreen", true)
-		settingToggleRow(p, "HideIslandWhenFullscreen_dock", "全屏应用与游戏时自动隐藏",
-			"进入全屏游戏、电影或演示文稿时自动隐藏，退出后无缝恢复。", x+16, rowY, w-32, hideFull, func() {
-				a.pushNative("HideIslandWhenFullscreen", !hideFull)
-			})
-	}
 	y += card1H + 16
 
 	// ==================== 卡片二：当前模式专属设置 ====================

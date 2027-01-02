@@ -43,6 +43,8 @@ func TestCityPromptCapture(t *testing.T) {
 
 func cityTestApp(t *testing.T) *App {
 	a := newTestApp(t)
+	a.Shell60 = true
+	a.Page = PageIsland60
 	a.EnableCityPrompt = true
 	a.Connected = true
 	a.State = map[string]any{"settings": map[string]any{"WeatherCity": "", "ControlCenterSignatureEnabled": false}}

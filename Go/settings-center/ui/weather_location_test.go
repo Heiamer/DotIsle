@@ -25,16 +25,3 @@ func TestLocateWeatherCityValidatesExplicitCityResponse(t *testing.T) {
 		}
 	}
 }
-
-func TestQuotaPercentInputIsStrict(t *testing.T) {
-	for _, v := range []string{"", "101", "-1", "20.5", "20%", "²"} {
-		if _, ok := quotaPercent(v); ok {
-			t.Errorf("accepted %q", v)
-		}
-	}
-	for _, v := range []string{"0", "20", "100"} {
-		if _, ok := quotaPercent(v); !ok {
-			t.Errorf("rejected %q", v)
-		}
-	}
-}

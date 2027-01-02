@@ -507,6 +507,35 @@ void testPersistedTokenSymlinkGuards() {
     fs::remove_all(base, ec);
 }
 
+void testQuotaRouteValidation() {
+    const std::string token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for (const char* path : {"/quota", "/hook/quota", "/agent/quota"}) {
+        const std::string req = std::string("POST ") + path +
+            " HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token +
+            "\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n";
+        const auto head = parseHttpRequestHead(req);
+        const auto res = validateHttpHookRequest(head, 19876, token);
+        check(res.ok && res.route == HookRoute::Quota, "authenticated POST quota route must succeed");
+    }
+    {
+        const std::string req = "GET /quota HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token + "\r\n\r\n";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(req), 19876, token);
+        check(!res.ok && res.statusCode == 405, "GET /quota must return 405");
+    }
+    {
+        const std::string req = "POST /quota HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token +
+            "\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(req), 19876, token);
+        check(!res.ok && res.statusCode == 415, "non-JSON POST /quota must return 415");
+    }
+    {
+        const std::string req = "POST /quota HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nOrigin: https://evil.example\r\nAuthorization: Bearer " +
+            token + "\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(req), 19876, token);
+        check(!res.ok && res.statusCode == 403, "cross-origin POST /quota must return 403");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -516,6 +545,7 @@ int main() {
     testHttpBodyCompletenessAndJsonSurrogateDecoding();
     testHttpEdgeCasesAndRouteAliases();
     testPersistedTokenSymlinkGuards();
+    testQuotaRouteValidation();
     if (g_failures != 0) {
         std::fprintf(stderr, "ai_session_http_security_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
         return 1;

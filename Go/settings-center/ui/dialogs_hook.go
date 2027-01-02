@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -21,15 +20,6 @@ const (
 	filterModuleDLL = "模块 DLL\x00*.dll\x00所有文件\x00*.*\x00\x00"
 )
 
-// settingsColorHex reads a settings color key with a fallback.
-func (a *App) settingsColorHex(key, def string) string {
-	v, _ := a.settings()[key].(string)
-	if v == "" {
-		return "#" + def
-	}
-	return v
-}
-
 // hexValue normalizes a hex string into the picker's uint32 form.
 func hexValue(hex string) uint32 {
 	v, ok := parseHexColor(hex)
@@ -37,17 +27,6 @@ func hexValue(hex string) uint32 {
 		return 0
 	}
 	return v
-}
-
-// pickBackgroundImage opens the image dialog and runs the import flow.
-func (a *App) pickBackgroundImage() {
-	path := openFileDialog(a.Win.NativeHandle(), "选择背景图片", filterImages, "")
-	if path == "" {
-		return
-	}
-	if err := a.importBackground(path); err != nil {
-		a.pushToast(fmt.Sprintf("背景导入失败：%v", err))
-	}
 }
 
 // pickLocalFolder appends one folder to LocalFolders (Action::Paths).
@@ -181,9 +160,6 @@ func (a *App) dialogViews(w, h float32) {
 	}
 	if a.widgetEditor != nil {
 		a.widgetEditorView()
-	}
-	if a.overviewEditor != nil {
-		a.overviewEditorView()
 	}
 	if a.todoDialog {
 		a.todoDialogView(w, h)

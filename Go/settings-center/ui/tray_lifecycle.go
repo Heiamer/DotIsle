@@ -22,7 +22,6 @@ func (a *App) ReleaseCenterCaches() {
 	stageBackdropCache = [2]*stageBackdropPair60{}
 	stageBackdropMu.Unlock()
 	clearCoverCache()
-	clearWallpaperCache()
 	clearSponsorBitmaps()
 	clearStageBackdropCache60()
 	clearQuotaLogos()
@@ -40,8 +39,8 @@ func (a *App) CanIdleExit() bool {
 		return false
 	}
 	if a.todoDialog || a.showQuickReminder || a.showRuleDialog || a.picker != nil || a.fontPicker != nil ||
-		a.widgetEditor != nil || a.overviewEditor != nil || a.updateNotes != nil ||
-		a.updateReviewLoading || a.updateDownloading || a.overview.edit || focusDialog.kind != fdNone ||
+		a.widgetEditor != nil || a.updateNotes != nil ||
+		a.updateReviewLoading || a.updateDownloading || focusDialog.kind != fdNone ||
 		(a.cityPrompt != nil && a.cityPrompt.text != "") {
 		return false
 	}

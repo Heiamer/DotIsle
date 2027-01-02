@@ -18,10 +18,6 @@ const (
 	motionPage     = 420 * time.Millisecond
 )
 
-func entranceMotion(p *Palette, e *ui.Element, distance float32, duration time.Duration, initial float32) {
-	entranceMotionForRoute(p, e, "", distance, duration, initial == 0)
-}
-
 var pageEntranceRoute string
 
 func entranceMotionForRoute(p *Palette, e *ui.Element, route string, distance float32, duration time.Duration, mounted bool) {
@@ -63,10 +59,6 @@ func micaActive() bool {
 	c := ui.Current()
 	p := c.Preferences()
 	return c.Vibrancy().Get() && !p.ReduceTransparency && !p.HighContrast
-}
-
-func (a *App) materialActive() bool {
-	return micaActive() && (!a.backdropChecked || a.backdropMica)
 }
 
 // prepareOpening starts its clock on the first frame. The opaque phase skips

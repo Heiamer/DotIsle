@@ -144,8 +144,8 @@ func TestIslandDraft60NativeSnapshotBeatsLocalMirror(t *testing.T) {
 	if d.cornerRadius != 22 {
 		t.Fatalf("cornerRadius = %v, want native 22, not local 44", d.cornerRadius)
 	}
-	if d.sizeMode != "mini" || !d.hideFullscreen {
-		t.Fatalf("native size/hide not loaded: %q %v", d.sizeMode, d.hideFullscreen)
+	if d.sizeMode != "classic" || !d.hideFullscreen {
+		t.Fatalf("旧形态未归一或全屏设置未载入：%q %v", d.sizeMode, d.hideFullscreen)
 	}
 	if d.modules["devices"] || d.modules["verification"] {
 		t.Fatalf("local visibility overwrote native device/verification: %#v", d.modules)
@@ -164,8 +164,8 @@ func TestIslandDraft60NativeSnapshotBeatsLocalMirror(t *testing.T) {
 	if sent["MotionRadius"] != float64(22) {
 		t.Fatalf("MotionRadius = %#v, want 22", sent["MotionRadius"])
 	}
-	if sent["IslandSizeMode"] != "Mini" || sent["HideIslandWhenFullscreen"] != true {
-		t.Fatalf("native size/hide not sent from snapshot: %#v", sent)
+	if sent["IslandSizeMode"] != "Classic" || sent["HideIslandWhenFullscreen"] != true {
+		t.Fatalf("未写入经典形态或全屏设置：%#v", sent)
 	}
 	if sent["DeviceRemindersEnabled"] != false || sent["VerificationCodeEnabled"] != false {
 		t.Fatalf("native device/verification not sent from snapshot: %#v", sent)
@@ -241,7 +241,7 @@ func TestIslandDraft60SnapshotEditReconnectAndUserIntent(t *testing.T) {
 	}
 	a.ApplyPacket(reconnect, true, "")
 	d := a.islandDraft
-	if d.cornerRadius != 20 || d.sizeMode != "mini" || !d.hideFullscreen {
+	if d.cornerRadius != 20 || d.sizeMode != "classic" || !d.hideFullscreen {
 		t.Fatalf("untouched native fields did not follow reconnect: %+v", d)
 	}
 	if d.modules["devices"] || d.modules["verification"] || !d.modules["quota"] {

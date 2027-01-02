@@ -2050,6 +2050,172 @@ LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     return r;
 }
 
+// ---------- 3b. Google Gemini CLI 本机 OAuth 实时配额读取 ----------
+
+LocalReading sampleGemini(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
+    LocalReading r{L"gemini-local", L"gemini", L"Gemini CLI", L"等待检测", L"", -1.0, -1.0, nowSec, {}};
+    auto up = envVar(L"USERPROFILE");
+    if (up.empty()) {
+        r.status = L"未找到用户目录";
+        return r;
+    }
+    auto raw = readFileSharedBytes(std::filesystem::path(up) / L".gemini" / L"oauth_creds.json", 256 * 1024);
+    if (!raw) {
+        r.status = L"未登录 Gemini CLI";
+        return r;
+    }
+    StringZeroGuard rawGuard{*raw};
+    JsonObject doc{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(*raw), doc) || !doc) {
+        r.status = L"本机凭据格式异常";
+        return r;
+    }
+    if (auto exp = parseStampSec(doc.TryLookup(L"expiry_date")); exp && *exp <= nowSec + 30) {
+        r.status = L"本机 OAuth 凭据已过期，请重新登录 Gemini CLI";
+        return r;
+    }
+    std::wstring token = jsonStr(doc, L"access_token");
+    WStringZeroGuard tokGuard{token};
+    if (token.empty()) {
+        r.status = L"未找到 Gemini OAuth 令牌";
+        return r;
+    }
+    std::wstring bearer = L"Bearer " + token;
+    WStringZeroGuard bearerGuard{bearer};
+    auto resp = httpRequestOfficialHttps(
+        L"https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
+        L"POST",
+        {{L"Authorization", bearer}, {L"Content-Type", L"application/json"}},
+        "{}", 5000, cancelGroup);
+    if (!resp) {
+        r.status = L"请求失败";
+        return r;
+    }
+    auto parsed = ai_quota_parse::parseGeminiQuotaJson(*resp, nowSec);
+    if (!parsed || parsed->metrics.empty()) {
+        r.status = L"配额暂不可用";
+        return r;
+    }
+    r.status = L"可获取";
+    r.plan = L"Gemini OAuth";
+    r.fiveHour = parsed->fiveHour;
+    r.weekly = parsed->weekly;
+    for (const auto& m : parsed->metrics) {
+        r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), m.resetAt, m.window, m.remaining});
+    }
+    return r;
+}
+
+// ---------- 3c. GitHub Copilot 本机 OAuth 配额读取 ----------
+
+LocalReading sampleCopilot(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
+    LocalReading r{L"copilot-local", L"copilot", L"GitHub Copilot", L"等待检测", L"", -1.0, -1.0, nowSec, {}};
+    std::wstring token;
+    WStringZeroGuard tokGuard{token};
+    auto extractTokenFromFile = [&](const std::filesystem::path& p) -> bool {
+        auto raw = readFileSharedBytes(p, 256 * 1024);
+        if (!raw) return false;
+        StringZeroGuard rawGuard{*raw};
+        JsonObject doc{nullptr};
+        if (!JsonObject::TryParse(utf8ToWide(*raw), doc) || !doc) return false;
+        for (const auto& kv : doc) {
+            if (!kv.Value() || kv.Value().ValueType() != JsonValueType::Object) continue;
+            auto candidate = jsonStr(kv.Value().GetObject(), L"oauth_token");
+            if (!candidate.empty()) {
+                token = std::move(candidate);
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto localApp = envVar(L"LOCALAPPDATA");
+    const auto userProf = envVar(L"USERPROFILE");
+    bool found = false;
+    if (!localApp.empty()) {
+        const auto dir = std::filesystem::path(localApp) / L"github-copilot";
+        found = extractTokenFromFile(dir / L"apps.json") || extractTokenFromFile(dir / L"hosts.json");
+    }
+    if (!found && !userProf.empty()) {
+        const auto dir = std::filesystem::path(userProf) / L".config" / L"github-copilot";
+        found = extractTokenFromFile(dir / L"apps.json") || extractTokenFromFile(dir / L"hosts.json");
+    }
+    if (!found || token.empty()) {
+        r.status = L"未检测到 Copilot 本机登录态";
+        return r;
+    }
+    std::wstring auth = L"token " + token;
+    WStringZeroGuard authGuard{auth};
+    auto resp = httpRequestOfficialHttps(
+        L"https://api.github.com/copilot_internal/user",
+        L"GET",
+        {{L"Authorization", auth}, {L"Accept", L"application/json"}},
+        "", 5000, cancelGroup);
+    if (!resp) {
+        r.status = L"请求失败";
+        return r;
+    }
+    auto parsed = ai_quota_parse::parseCopilotQuotaJson(*resp, nowSec);
+    if (!parsed || parsed->metrics.empty()) {
+        r.status = L"配额暂不可用";
+        return r;
+    }
+    r.status = L"可获取";
+    r.plan = L"Copilot";
+    r.fiveHour = parsed->fiveHour;
+    r.weekly = parsed->weekly;
+    for (const auto& m : parsed->metrics) {
+        r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), m.resetAt, m.window, m.remaining});
+    }
+    return r;
+}
+
+// ---------- 3d. 本机环回聚合服务桥接（作为 Hook 主动拉取补充，兼容标准 /v1/limits 与数组窗口协议） ----------
+
+constexpr const wchar_t* kDefaultLocalBridgeUrl = L"http://127.0.0.1:6736/v1/limits";
+
+std::vector<LocalReading> sampleLocalBridge(const std::wstring& customUrl, int64_t nowSec,
+                                            calendar::CancelGroup* cancelGroup) {
+    std::vector<LocalReading> out;
+    const std::wstring targetRaw = customUrl.empty() ? std::wstring(kDefaultLocalBridgeUrl) : customUrl;
+    const auto urlRes = ai_quota_parse::validateLoopbackBridgeUrl(wideToUtf8(targetRaw));
+    if (!urlRes.ok) {
+        out.push_back(LocalReading{L"local-bridge", L"local-bridge", L"本机聚合服务",
+                                   L"仅允许本机环回地址（127.0.0.1 / localhost）", L"", -1.0, -1.0, nowSec, {}});
+        return out;
+    }
+    auto resp = httpRequestLocalDaemon(
+        utf8ToWide(urlRes.normalizedUrl), L"GET", {{L"Accept", L"application/json"}}, "", false, 1800, cancelGroup);
+    if (!resp) {
+        out.push_back(LocalReading{L"local-bridge", L"local-bridge", L"本机聚合服务",
+                                   L"未检测到本机聚合端口（默认 127.0.0.1:6736）", L"", -1.0, -1.0, nowSec, {}});
+        return out;
+    }
+    auto parsed = ai_quota_parse::parseLocalBridgeLimitsJson(*resp, nowSec);
+    if (parsed.empty()) {
+        out.push_back(LocalReading{L"local-bridge", L"local-bridge", L"本机聚合服务",
+                                   L"已连接，暂未返回有效配额数据", L"", -1.0, -1.0, nowSec, {}});
+        return out;
+    }
+    for (const auto& br : parsed) {
+        LocalReading lr{
+            utf8ToWide(br.id),
+            utf8ToWide(br.provider),
+            utf8ToWide(br.name),
+            L"已连接（桥接）",
+            utf8ToWide(br.plan),
+            br.fiveHour,
+            br.weekly,
+            nowSec,
+            {},
+        };
+        for (const auto& m : br.metrics) {
+            lr.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), m.resetAt, m.window, m.remaining});
+        }
+        out.push_back(std::move(lr));
+    }
+    return out;
+}
+
 // ---------- 4. 外部 API Key / 中转站采样 ----------
 
 LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
@@ -2161,6 +2327,24 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         return r;
     }
 
+    if (provider == L"glm-cn" || provider == L"glm-global") {
+        const std::wstring endpoint = (provider == L"glm-global")
+            ? L"https://api.z.ai/api/monitor/usage/quota/limit"
+            : L"https://open.bigmodel.cn/api/monitor/usage/quota/limit";
+        auto resp = httpRequestExternalSecure(endpoint, L"GET", {{L"Authorization", bearer}}, "", 3500, cancelGroup);
+        if (resp) {
+            if (auto parsed = ai_quota_parse::parseGlmQuotaJson(*resp, nowSec); parsed && !parsed->metrics.empty()) {
+                r.fiveHour = parsed->fiveHour;
+                r.weekly = parsed->weekly;
+                for (const auto& m : parsed->metrics) {
+                    r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), m.resetAt, m.window, m.remaining});
+                }
+            }
+        }
+        r.status = r.metrics.empty() ? L"请求失败" : L"已连接";
+        return r;
+    }
+
     if (provider == L"newapi" || provider == L"sub2api") {
         auto sub = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
         auto usg = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
@@ -2204,6 +2388,60 @@ void AiQuotaMonitor::stop() {
         worker.request_stop();
         worker.join();
     }
+}
+
+size_t AiQuotaMonitor::ingestBridgePayload(std::string_view rawJson, int64_t nowSec) {
+    auto parsed = ai_quota_parse::parseLocalBridgeLimitsJson(rawJson, nowSec);
+    if (parsed.empty()) return 0;
+
+    std::lock_guard lock(mutex);
+    constexpr int64_t kPushTtlSec = 900; // 15 分钟自动过期
+    std::erase_if(pushedReadings, [&](const Reading& r) { return nowSec - r.sampledAt > kPushTtlSec; });
+
+    for (const auto& br : parsed) {
+        Reading r{
+            utf8ToWide(br.id),
+            utf8ToWide(br.provider),
+            utf8ToWide(br.name),
+            L"已连接（推送）",
+            utf8ToWide(br.plan),
+            br.fiveHour,
+            br.weekly,
+            nowSec,
+            {},
+        };
+        for (const auto& m : br.metrics) {
+            r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), m.resetAt, m.window, m.remaining});
+            if (m.remaining >= 0.0) {
+                history.push_back(HistoryPoint{nowSec, r.provider, utf8ToWide(m.label), m.remaining, m.resetAt});
+            }
+        }
+        std::erase_if(pushedReadings, [&](const Reading& cur) { return cur.id == r.id; });
+        pushedReadings.push_back(std::move(r));
+    }
+    if (pushedReadings.size() > 24) {
+        pushedReadings.erase(pushedReadings.begin(), pushedReadings.begin() + static_cast<ptrdiff_t>(pushedReadings.size() - 24));
+    }
+    if (history.size() > 240) {
+        history.erase(history.begin(), history.begin() + static_cast<ptrdiff_t>(history.size() - 240));
+    }
+    if (!lastValidSummary.available) {
+        for (const auto& r : pushedReadings) {
+            double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
+            if (pct >= 0.0) {
+                lastConfigured = true;
+                consecutiveFailures = 0;
+                lastValidSummary.configured = true;
+                lastValidSummary.available = true;
+                lastValidSummary.provider = r.provider;
+                lastValidSummary.name = r.name.empty() ? r.provider : r.name;
+                lastValidSummary.remainingPct = static_cast<int>(std::clamp(std::lround(pct), 0l, 100l));
+                break;
+            }
+        }
+    }
+    stateRev.fetch_add(1, std::memory_order_release);
+    return parsed.size();
 }
 
 AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
@@ -2321,6 +2559,10 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
     job.claude = jsonBool(settingsObj, L"claude", false);
     job.antigravity = jsonBool(settingsObj, L"antigravity", false);
     job.cursor = jsonBool(settingsObj, L"cursor", false);
+    job.gemini = jsonBool(settingsObj, L"gemini", false);
+    job.copilot = jsonBool(settingsObj, L"copilot", false);
+    job.localBridge = jsonBool(settingsObj, L"localBridge", false);
+    job.localBridgeUrl = jsonStr(settingsObj, L"localBridgeUrl");
     job.dataDir = dataDir;
     if (profilesArr) {
         for (const auto& item : profilesArr) {
@@ -2401,6 +2643,8 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec, &cancelGroup)));
             if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec, &cancelGroup)));
             if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec, &cancelGroup)));
+            if (job.gemini && !stop.stop_requested()) fresh.push_back(convert(sampleGemini(nowSec, &cancelGroup)));
+            if (job.copilot && !stop.stop_requested()) fresh.push_back(convert(sampleCopilot(nowSec, &cancelGroup)));
             for (auto& pj : job.profiles) {
                 if (stop.stop_requested()) {
                     secureZeroWString(pj.legacyPlaintextToken);
@@ -2410,6 +2654,18 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec, &cancelGroup)));
                 secureZeroWString(pj.legacyPlaintextToken);
             }
+            if (job.localBridge && !stop.stop_requested()) {
+                std::set<std::wstring> nativeProviders;
+                for (const auto& existing : fresh) {
+                    if (!existing.metrics.empty()) nativeProviders.insert(existing.provider);
+                }
+                for (const auto& br : sampleLocalBridge(job.localBridgeUrl, nowSec, &cancelGroup)) {
+                    if (br.provider != L"local-bridge" && nativeProviders.contains(br.provider)) {
+                        continue;
+                    }
+                    fresh.push_back(convert(br));
+                }
+            }
         }
         for (auto& pj : job.profiles) {
             secureZeroWString(pj.legacyPlaintextToken);
@@ -2418,7 +2674,9 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             std::lock_guard lock(mutex);
             if (job.gen == latestGen) {
                 const bool configured = job.enabled &&
-                    (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
+                    (job.codex || job.claude || job.antigravity || job.cursor ||
+                     job.gemini || job.copilot || job.localBridge ||
+                     !job.profiles.empty() || !pushedReadings.empty());
                 lastConfigured = configured;
                 // 提取首个有效读数并更新连续失败计数（PRD §3.3）
                 PrimarySummary picked{};
@@ -2511,6 +2769,13 @@ AiQuotaMonitor::Object AiQuotaMonitor::detectLocalToolsJson() {
                                           localApp / L"Programs" / L"Cursor" / L"Cursor.exe"})));
     const auto claudeDir = envVar(L"USERPROFILE").empty() ? std::filesystem::path{} : (std::filesystem::path(envVar(L"USERPROFILE")) / L".claude");
     put(L"claude", findLocalCliExecutable(L"claude", true), !claudeDir.empty() && std::filesystem::is_directory(claudeDir, ec));
+    const auto userProf = envVar(L"USERPROFILE").empty() ? std::filesystem::path{} : std::filesystem::path(envVar(L"USERPROFILE"));
+    put(L"gemini", findLocalCliExecutable(L"gemini", true),
+        !userProf.empty() && hasAnyFile({userProf / L".gemini" / L"oauth_creds.json"}));
+    put(L"copilot", std::filesystem::path{},
+        (!localApp.empty() && hasAnyFile({localApp / L"github-copilot" / L"apps.json", localApp / L"github-copilot" / L"hosts.json"})) ||
+        (!userProf.empty() && hasAnyFile({userProf / L".config" / L"github-copilot" / L"apps.json", userProf / L".config" / L"github-copilot" / L"hosts.json"})));
+    put(L"local-bridge", std::filesystem::path{}, true);
     put(L"opencode", findLocalCliExecutable(L"opencode", true),
         !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"OpenCode" / L"OpenCode.exe"}));
     put(L"qoder", findLocalCliExecutable(L"qoder", true),
@@ -2533,6 +2798,13 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"claude", false)));
     s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"antigravity", false)));
     s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"cursor", false)));
+    s.SetNamedValue(L"gemini", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"gemini", false)));
+    s.SetNamedValue(L"copilot", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"copilot", false)));
+    s.SetNamedValue(L"localBridge", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"localBridge", false)));
+    auto bridgeUrl = settingsObj ? jsonStr(settingsObj, L"localBridgeUrl") : L"";
+    if (!bridgeUrl.empty()) {
+        s.SetNamedValue(L"localBridgeUrl", JsonValue::CreateStringValue(bridgeUrl));
+    }
     s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"codexQuestions", false)));
     s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"fiveHour", 20.0)));
     s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"weekly", 10.0)));
@@ -2551,7 +2823,18 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     Array hArr;
     {
         std::lock_guard lock(mutex);
-        for (const auto& r : readings) rArr.Append(readingToJson(r));
+        const int64_t nowSec = unixNowSec();
+        constexpr int64_t kPushTtlSec = 900;
+        std::set<std::wstring> coveredProviders;
+        for (const auto& r : readings) {
+            if (!r.metrics.empty()) coveredProviders.insert(r.provider);
+            rArr.Append(readingToJson(r));
+        }
+        for (const auto& pr : pushedReadings) {
+            if (nowSec - pr.sampledAt > kPushTtlSec) continue;
+            if (coveredProviders.contains(pr.provider)) continue;
+            rArr.Append(readingToJson(pr));
+        }
         for (const auto& pt : history) {
             Object ho;
             ho.SetNamedValue(L"at", JsonValue::CreateNumberValue(static_cast<double>(pt.at)));

@@ -191,7 +191,7 @@ if(BUILD_TESTING)
   target_include_directories(declarative_widget_core_test PRIVATE src)
   add_test(NAME declarative_widget_core COMMAND declarative_widget_core_test)
 
-  add_executable(ai_quota_test tests/ai_quota_test.cpp)
+  add_executable(ai_quota_test tests/ai_quota_test.cpp src/config_backup.cpp)
   target_include_directories(ai_quota_test PRIVATE src)
   add_test(NAME ai_quota COMMAND ai_quota_test)
 

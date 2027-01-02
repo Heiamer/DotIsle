@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,41 +135,6 @@ func TestQuota60CursorToggleDispatchesConfigure(t *testing.T) {
 	}
 	if a.toast != "" {
 		t.Fatalf("cursor toggle must not show redirect toast, got %q", a.toast)
-	}
-}
-
-func TestQuotaPluginRowCursorToggleDispatchesConfigure(t *testing.T) {
-	RegisterFonts()
-	a := newTestApp(t)
-	a.Connected = true
-	settings := map[string]any{"enabled": true}
-	a.State["aiQuota"] = map[string]any{
-		"nativeSources": true,
-		"settings":      settings,
-		"catalog":       fullCapabilityCatalogFixture(),
-	}
-	var toggled []string
-	a.onCommand = func(command string, value any) {
-		values := value.(map[string]any)
-		if command != "aiQuotaConfigure" {
-			t.Fatalf("unexpected command %q", command)
-		}
-		for _, key := range []string{"cursor", "codex", "claude", "antigravity", "codexQuestions"} {
-			if v, ok := values[key].(bool); ok {
-				toggled = append(toggled, key)
-				settings[key] = v
-			}
-		}
-	}
-
-	tt := ui.NewTester(func() { a.quotaPluginRow(20, 20, 470) }, 510, 680)
-	tt.Frame()
-	if err := tt.Click("Cursor 本机额度"); err != nil {
-		t.Fatalf("Cursor 本机额度 button missing: %v", err)
-	}
-	tt.Frame()
-	if !slices.Equal(toggled, []string{"cursor"}) || settings["cursor"] != true {
-		t.Fatalf("Cursor toggle did not dispatch aiQuotaConfigure: toggled=%v settings=%+v", toggled, settings)
 	}
 }
 

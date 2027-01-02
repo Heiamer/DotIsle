@@ -1,11 +1,9 @@
 package ui
 
 import (
+	"dotisle/settings/themes"
 	"slices"
 	"strconv"
-	"strings"
-
-	"dotisle/settings/themes"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -36,7 +34,7 @@ var settingsCategories = []settingCategory{
 		{tabHotkeys60, "快捷键", "录制、清空或恢复全局快捷键。", "全局快捷键 热键 录制 剪贴板 暂存架 专注计时 快速入会 AI 会话"},
 	}},
 	{"灵动岛", "island", []settingSection{
-		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊 紧凑 紧凑尺寸 恢复尺寸 字体 选择字体 更改字体 字体加载"},
+		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 胶囊 紧凑 紧凑尺寸 恢复尺寸 字体 选择字体 更改字体 字体加载"},
 		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
 		{130, "多屏与交互", "调整常驻、悬停、拖动、手势、多屏和系统状态提示。", "交互 提示 托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏 多屏 副屏"},
 		{131, "光效与动效", "调整光效、形变曲线和圆角。", "动画 高光 过渡"},
@@ -65,11 +63,14 @@ var settingsCategories = []settingCategory{
 	{"关于与更新", "info", []settingSection{
 		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
 	}},
+	{"意见与反馈", "mail", []settingSection{
+		{tabFeedback60, "意见与反馈", "填写官方腾讯问卷，向开发者反馈问题与建议。", "意见 反馈 问卷 bug 建议 腾讯问卷"},
+	}},
 }
 
 // settingCategoryHidden60 reports categories whose options live on a page of their own.
 func (a *App) settingCategoryHidden60(name string) bool {
-	return a.Shell60 && (name == "灵动岛" || name == "效率工具")
+	return (name == "灵动岛" || name == "效率工具")
 }
 
 func settingLeaf(tab uint8) uint8 {
@@ -117,7 +118,7 @@ func searchSettings(query string, matches []uint8) []uint8 {
 
 func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 	matches = searchSettings(query, matches)
-	if a.Shell60 && !a.hubModuleEnabled("shelf") {
+	if !a.hubModuleEnabled("shelf") {
 		filtered := matches[:0]
 		for _, tab := range matches {
 			if tab == tabShelfClipboardInbox {
@@ -135,11 +136,8 @@ func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 
 // TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type settingsPanelState struct {
-	returnPage        int
-	query             string
-	navScroll, scroll ui.ScrollState
-	bodyHeight        float32
-	generalTarget     generalTarget60
+	returnPage    int
+	generalTarget generalTarget60
 }
 
 func (a *App) centerPage() int {
@@ -162,11 +160,11 @@ func isUnifiedIslandSettingTab(tab uint8) bool {
 }
 
 func (a *App) openSettingsSearchMatch(tab uint8) {
-	if a.Shell60 && isUnifiedIslandSettingTab(tab) {
+	if isUnifiedIslandSettingTab(tab) {
 		a.openUnifiedIslandSetting(tab)
 		return
 	}
-	if a.Shell60 && tab == tabShelfClipboardInbox {
+	if tab == tabShelfClipboardInbox {
 		if a.hubModuleEnabled("shelf") {
 			a.shelfConfigOpen60 = true
 			a.navigate(PageShelf60)
@@ -182,175 +180,6 @@ func (a *App) closeSettings() {
 	if a.Page == PageSettings {
 		a.navigate(a.settingsPanel.returnPage)
 	}
-}
-
-func (a *App) settingsPanelView(w, h float32) {
-	if a.Page != PageSettings {
-		return
-	}
-	p := a.Palette
-	t := theme60(&p)
-	if !p.DynamicColor || p.HighContrast {
-		syncSchemeFromTokens60(&p.Scheme, &t)
-	}
-	state := &a.settingsPanel
-	category, section := settingLocation(settingLeaf(a.SettingsTab))
-	group := settingsCategories[category]
-	// 精密双栏设置页：左侧 200dp 分类侧栏 + 右侧精密卡片流
-	const side float32 = 200
-	ui.Overlay(func() {
-		back := ui.Box().Key("settings-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(t.canvas))).Modal().Role(ui.RoleDialog).
-			Label("点屿设置面板")
-		back.OverlayShortcut(0, ui.KeyEscape, func() {
-			a.closeSettings()
-			a.requestRebuild()
-		})
-		back.Children(func() {
-			// TODO(mygo 1.0): .Background(Col(t.sidebar)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(side), s.Height(h), s.Background(Col(t.sidebar))).IgnoreInput(true)
-			// TODO(mygo 1.0): .Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(side-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
-
-			ui.Box().Style(s.Position(s.Absolute), s.Left(side), s.Top(0), s.Width(w-side), s.Height(couiDesktopTopH)).DragWindow()
-			a.settingsSidebar20(&t, 0, 0, side, h, category)
-
-			x := side + couiDesktopPadX
-			bodyW := max(float32(360), w-x-couiDesktopPadX)
-			top := couiDesktopTopH + 6
-			heading60(group.name, x, 17, 20, t.text, 220)
-			gw := textWidth60(group.name, 20)
-			label60(section.detail, x+gw+14, 22, 12, t.secondary, 400, max(120, bodyW-gw-140)).Style(s.Overflow(s.Clip))
-			if len(group.sections) > 1 {
-				top = a.settingsSubcategories(&t, group.sections, section.tab, x, couiDesktopTopH+2, bodyW) + 12
-			}
-			bodyBottom := h - 16
-			if section.tab == tabExtensions {
-				bodyBottom = h - extensionFooterHeight
-			}
-			// TODO(mygo 1.0): .Width(bodyW + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(ensureScroll(&state.scroll)).
-				Label("设置选项").Children(func() {
-				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Width(bodyW+9), s.Height(state.bodyHeight)).Children(func() {
-					height := a.settingsBody(&p, section.tab, 3, 5, bodyW) + 16
-					if state.bodyHeight != height {
-						state.bodyHeight = height
-						a.requestAnimFrame()
-					}
-				})
-			})
-			if section.tab == tabExtensions {
-				a.extensionFooter(&t, x, bodyBottom, bodyW)
-			}
-			Button60(&t, "关闭设置", w-158, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
-			caption60(&t, w-68, 16, "minimize", false, func() {
-				if a.Win != nil {
-					a.Win.Minimize()
-				}
-			})
-			caption60(&t, w-42, 16, "close", true, func() {
-				if a.Win != nil {
-					a.Win.Hide()
-				}
-			})
-		})
-	})
-}
-
-func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
-	state := &a.settingsPanel
-	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
-	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
-	if t.highContrast {
-		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
-	}
-	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
-	querySig := a.namedStringSignal("settings-panel-search", state.query)
-	ui.TextInputBase(querySig).
-		Placeholder("搜索设置…").
-		OnChange(func() {
-			v := querySig.Peek()
-			if v != state.query {
-				state.query = v
-				state.navScroll = *ui.NewScrollState()
-				a.requestRebuild()
-			}
-		}).
-		OnTextKey(func(k ui.TextKey) bool {
-			if k.Mods != 0 || k.Key != ui.KeyEnter {
-				return false
-			}
-			query := strings.TrimSpace(k.Text())
-			if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
-				a.openSettingsSearchMatch(matches[0])
-				a.requestRebuild()
-				return true
-			}
-			return false
-		}).Key("settings-panel-search").Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
-
-	query := strings.TrimSpace(state.query)
-	top := oy + 96
-	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
-		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
-		if query == "" {
-			visible := make([]int, 0, len(settingsCategories))
-			for i, category := range settingsCategories {
-				if a.settingCategoryHidden60(category.name) {
-					continue
-				}
-				visible = append(visible, i)
-			}
-			ui.Box().Style(s.Width(w-24), s.Height(float32(len(visible))*sidebarPitch60), s.NoShrink(true)).Children(func() {
-				for rowIdx, i := range visible {
-					category := settingsCategories[i]
-					tab := category.sections[0].tab
-					a.settingsNavItem(t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(rowIdx)*sidebarPitch60, i == active, func() {
-						if i != active {
-							a.openSettings(tab)
-						}
-					})
-				}
-			})
-			return
-		}
-		var buffer [24]uint8
-		matches := a.searchSettings(query, buffer[:0])
-		if len(matches) == 0 {
-			label60("没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
-			return
-		}
-		ui.Box().Style(s.Width(w-24), s.Height(float32(len(matches))*sidebarPitch60), s.NoShrink(true)).Children(func() {
-			for i, tab := range matches {
-				tab := tab
-				category, section := settingLocation(tab)
-				a.settingsNavItem(t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
-					w-24, float32(i)*sidebarPitch60, false, func() {
-						a.openSettingsSearchMatch(tab)
-					})
-			}
-		})
-	})
-}
-
-func (a *App) settingsNavItem(t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
-	ink, iconInk, weight := t.text, t.secondary, 500
-	e := ui.ButtonBase().Key(label).Style(s.Position(s.Absolute), s.Left(0), s.Top(y), s.Width(w), s.Height(sidebarItemH60), s.Radius(sidebarItemH60/2), s.Cursor(s.CursorPointer)).Label(label).AccessSelected(selected)
-	if selected {
-		ink, iconInk, weight = t.blue, t.blue, 600
-		e.Style(s.Background(Col(t.rowActive)))
-	} else {
-		e.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
-	}
-	e.OnClick(func() {
-		action()
-		a.requestRebuild()
-	})
-	e.Children(func() {
-		icon60(icon, 14, (sidebarItemH60-16)/2, 16, iconInk).IgnoreInput(true)
-		label60(name, 38, (sidebarItemH60-18)/2, 14, ink, weight, w-46).IgnoreInput(true)
-	})
 }
 
 const settingsNavW60 float32 = 184
@@ -380,7 +209,9 @@ func (a *App) settingsNav60(t *tokens60, w, h float32) {
 		}
 		catTab := category.sections[0].tab
 		btn.OnClick(func() {
-			if !selected {
+			if catTab == tabFeedback60 {
+				a.openFeedbackPage60()
+			} else if !selected {
 				a.openSettings(catTab)
 			}
 		})
@@ -431,8 +262,6 @@ func (a *App) settingsBody(p *Palette, tab uint8, x, y, w float32) float32 {
 	switch {
 	case tab == tabExtensions:
 		return a.extensionSettings(p, x, y, w)
-	case tab == tabShelfClipboardInbox:
-		return a.shelfClipboardInboxSettings(p, x, y, w)
 	case tab == tabIslandProgressStyles:
 		t := theme60(p)
 		return a.stageProgressStyles60(&t, x, y, w)

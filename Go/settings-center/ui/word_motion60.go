@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -38,31 +39,36 @@ func (a *App) wordPicker60(t *tokens60, x, y, w float32) string {
 			selected = i
 		}
 	}
-	cols, cell := chipGrid60(w, len(wordModes60))
+	const pad float32 = 3
+	innerW := w - pad*2
+	cols, cell := chipGrid60(innerW, len(wordModes60))
+	trayH := chipGridH60(innerW, len(wordModes60)) + pad*2
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(trayH),
+		s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)),
+	).IgnoreInput(true)
 	for i, opt := range wordModes60 {
 		opt := opt
-		kind := ButtonKindInset
-		if i == selected {
-			kind = ButtonKindChipOn
-		}
-		Button60(t, "word-mode-"+opt.key, x+float32(i%cols)*(cell+chipGap60), y+float32(i/cols)*chipPitch60, cell, chipH60, opt.title, "", kind, true, func() {
-			if live != a.Connected {
-				return
-			}
-			if live {
-				m.liveWord = opt.key
-				m.liveWordBase = native
-				m.liveWordAt = ui.Current().Now()
-				a.pushNative("LyricWordMotion", opt.key)
-			} else {
-				m.wordPreview = opt.key
-			}
-			if a.Page == PageHome || a.Page == PageIsland60 {
-				m.plain, m.userPaused, m.playing = false, false, true
-				m.start, m.elapsed = time.Time{}, 220*time.Millisecond
-			}
-			a.requestRebuild()
-		}).AccessSelected(i == selected)
+		trayPill60(t, "word-mode-"+opt.key, opt.title, opt.title,
+			x+pad+float32(i%cols)*(cell+chipGap60), y+pad+float32(i/cols)*chipPitch60, cell, chipH60,
+			i == selected, true, t.blue, false, func() {
+				if live != a.Connected {
+					return
+				}
+				if live {
+					m.liveWord = opt.key
+					m.liveWordBase = native
+					m.liveWordAt = ui.Current().Now()
+					a.pushNative("LyricWordMotion", opt.key)
+				} else {
+					m.wordPreview = opt.key
+				}
+				if a.Page == PageHome || a.Page == PageIsland60 {
+					m.plain, m.userPaused, m.playing = false, false, true
+					m.start, m.elapsed = time.Time{}, 220*time.Millisecond
+				}
+				a.requestRebuild()
+			})
 	}
 	return wordModes60[selected].key
 }
@@ -74,10 +80,6 @@ func wordModeTitle60(key string) string {
 		}
 	}
 	return "静止"
-}
-
-func stageWord60(ch rune, i int, at float64, mode string, ink, accent uint32, dy, alpha, scale float64) {
-	stageWordAt60(ch, i, 62, 0, 21, 60, 18, at, mode, ink, accent, dy, alpha, scale)
 }
 
 // stageWordAt60 在指定歌词行坐标槽内渲染单个汉字的 16 种逐字动效，胶囊态与展开卡共用同一套物理动作模型。

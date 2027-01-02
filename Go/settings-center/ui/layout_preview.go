@@ -22,7 +22,7 @@ func (a *App) musicPreviewAppearance() []any {
 	preview, _ := a.State["musicPreview"].(map[string]any)
 	appearance := []any{preview["width"], a.State["settingsDark"]}
 	for _, key := range []string{
-		"FontSize", "IslandFontFamily", "ClassicCapsuleMaterial", "IslandMaterial", "IslandSizeMode", "MiniMaterial", "MiniExpandedMaterial", "PopupMaterial",
+		"FontSize", "IslandFontFamily", "ClassicCapsuleMaterial", "IslandMaterial", "PopupMaterial",
 		"IslandColorSource", "IslandDynamicSeedColor", "DynamicColorHighContrast", "ExpandedMonetEnabled",
 		"ExpandedCoverOverlay", "ExpandedTextColor", "ExpandedComponentColor", "LyricProgressColor", "LyricColorFromCover", "TransportTheme",
 		"AcrylicCardFrost", "AcrylicCardOpacity", "IslandOpacity", "Translation", "TranslationButton", "Motion",

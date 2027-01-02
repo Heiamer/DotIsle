@@ -1,10 +1,46 @@
-// Compact page search, anchored below the header's search entry.
+// Spotlight / Raycast 风格居中全局命令面板（Ctrl+K 快速跳转全站页面与功能）。
 package ui
 
 import (
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func pageDescription(page int) string {
+	switch page {
+	case PagePlugins:
+		return "自由组合积木，扩展灵动岛、概览与桌面。"
+	case PageWidgets:
+		return "把时间、音乐与小事，轻轻放到桌面。"
+	case PageFocus:
+		return "选择一段时间，专心完成眼前的事。"
+	case PageTodos:
+		return "记录安排，按时提醒。"
+	case PageNotifications:
+		return "收拢每一条提醒，按自己的节奏查看。"
+	case PageSettings:
+		return "外观、灵动岛与日常偏好，一个地方就好。"
+	}
+	return ""
+}
+
+func navIcon(page int) string {
+	switch page {
+	case PageHome:
+		return "home"
+	case PageWidgets:
+		return "folder"
+	case PageFocus:
+		return "timer"
+	case PageTodos:
+		return "checklist"
+	case PageNotifications:
+		return "volume_up"
+	default:
+		return "settings"
+	}
+}
 
 func (a *App) togglePalette() {
 	a.paletteOpen = !a.paletteOpen
@@ -27,14 +63,13 @@ func (a *App) paletteMatches() []int {
 }
 
 func (a *App) palettePageName(page int) string {
-	if a.Shell60 && page == PageWidgets {
+	if page == PageWidgets {
 		return "桌面组件"
 	}
 	return Pages[page]
 }
 
 func (a *App) paletteView(w, h float32) {
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.paletteOpen {
 		ui.Shortcut(ui.Ctrl, ui.KeyK, func() {
 			a.togglePalette()
@@ -44,10 +79,12 @@ func (a *App) paletteView(w, h float32) {
 			return
 		}
 	}
+	t := theme60(&a.Palette)
 	ui.Overlay(func() {
-		// The transparent input barrier leaves the page visually unchanged.
-		back := ui.Box().Key("search-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).
-			Modal().Role(ui.RoleDialog).Label("搜索与跳转")
+		back := ui.Box().Key("search-overlay").Style(
+			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h),
+			style.Background(AlphaCol(0, 0.36)),
+		).Modal().Role(ui.RoleDialog).Label("搜索与跳转")
 		closePalette := func() {
 			a.paletteOpen = false
 			a.requestRebuild()
@@ -56,25 +93,26 @@ func (a *App) paletteView(w, h float32) {
 		back.OverlayShortcut(ui.Ctrl, ui.KeyK, closePalette)
 		back.OnClick(closePalette)
 		back.Children(func() {
-			s := &a.Palette.Scheme
-			pw := float32(320)
-			px := w - pw - 32
-			if a.Page == PageTodos {
-				px -= 178
-			}
-			py := float32(TodoActionY)
 			matches := a.paletteMatches()
-			ph := float32(68 + max(1, min(5, len(matches)))*40)
-			panel := ui.Box().Key("search-card").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(pw), style.Height(ph)).Label("搜索卡片")
-			opticalOverlayStyle(&panel, &a.Palette, 20, false, a.opticalFlowAngle(315))
-			elevationStyle(&panel, &a.Palette, elevationPopover)
+			visibleRows := max(1, min(6, len(matches)))
+			pw := min(float32(540), max(float32(320), w-40))
+			const headH, rowH, footH float32 = 56, 48, 34
+			ph := headH + 12 + float32(visibleRows)*rowH + footH
+			px := (w - pw) / 2
+			py := max(float32(52), min(float32(116), (h-ph)*0.24))
+
+			panel := ui.Box().Key("search-card").Style(
+				style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(pw), style.Height(ph),
+			).Label("搜索卡片")
+			modalSurface60(&panel, &t)
 			popoverMotion(&a.Palette, &panel)
 			panel.OnClick(func() {})
 			panel.Children(func() {
-				Icon("search", 18, 17, 20, s.OnSurfaceVariant)
-				querySig := ui.NewSignal(a.paletteQuery)
+				// 顶部搜索输入栏
+				icon60("search", 18, 19, 18, t.blue).IgnoreInput(true)
+				querySig := a.namedStringSignal("palette-query-60", a.paletteQuery)
 				ui.TextInput(querySig).
-					Placeholder("搜索页面或设置").
+					Placeholder("输入页面名称或关键词快速跳转…").
 					OnChange(func() {
 						v := querySig.Peek()
 						if v != a.paletteQuery {
@@ -107,7 +145,20 @@ func (a *App) paletteView(w, h float32) {
 							return false
 						}
 						return true
-					}).Style(style.Position(style.Absolute), style.Left(48), style.Top(10), style.Width(pw-64), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).AutoFocus().Label("搜索内容")
+					}).Style(
+					style.Position(style.Absolute), style.Left(46), style.Top(10), style.Width(pw-106), style.Height(36),
+					style.Font(UIFont), style.FontSize(14.5), style.TextColor(Col(t.text)),
+					style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent),
+				).FocusRing(false).AutoFocus().Label("搜索内容")
+
+				// 右侧 ESC 键帽徽章
+				ui.Box().Style(
+					style.Position(style.Absolute), style.Left(pw-52), style.Top(17), style.Width(36), style.Height(22),
+					style.Radius(6), style.Background(Col(t.inset)), style.BorderWidth(1), hairline60(&t),
+				).IgnoreInput(true).Children(func() {
+					centered60("ESC", 0, 0, 36, 22, 10.5, t.muted, 600).IgnoreInput(true)
+				})
+				rule60(&t, 0, headH-1, pw)
 
 				if len(matches) > 0 {
 					a.paletteSelected = min(a.paletteSelected, len(matches)-1)
@@ -117,44 +168,50 @@ func (a *App) paletteView(w, h float32) {
 						a.requestRebuild()
 					})
 				}
-				ui.Box().Style(style.Position(style.Absolute), style.Left(16), style.Top(54), style.Width(pw-32), style.Height(1), style.Background(AlphaCol(s.OnSurface, .07))).IgnoreInput(true)
-				start := max(0, a.paletteSelected-4)
-				end := min(len(matches), start+5)
+
+				start := max(0, a.paletteSelected-5)
+				end := min(len(matches), start+6)
 				for index, page := range matches[start:end] {
+					page := page
 					name := a.palettePageName(page)
-					row := ui.ButtonBase().Key("search-"+name).Style(style.Position(style.Absolute), style.Left(8), style.Top(60+float32(index)*40), style.Width(pw-16), style.Height(38), style.Radius(12), style.Cursor(style.CursorPointer)).Label("搜索结果 " + name)
-					base := style.Transparent
-					if index+start == a.paletteSelected {
-						if a.Palette.HighContrast {
-							base = Col(s.High)
-						} else if a.Palette.Dark {
-							base = AlphaCol(0xFFFFFF, 0.09)
-						} else {
-							base = AlphaCol(0x111827, 0.055)
-						}
+					desc := pageDescription(page)
+					selected := index+start == a.paletteSelected
+					ry := headH + 6 + float32(index)*rowH
+					row := ui.ButtonBase().Key("search-"+name).Style(
+						style.Position(style.Absolute), style.Left(8), style.Top(ry), style.Width(pw-16), style.Height(rowH-4),
+						style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
+					).Label("搜索结果 " + name)
+					if selected {
+						row.Style(style.Background(activeFill60(&t)))
+					} else {
+						row.Style(style.Hover(style.Background(hoverFill60(&t))))
 					}
-					row.Style(style.Background(base))
-					if index+start == a.paletteSelected && !a.Palette.HighContrast {
-						if a.Palette.Dark {
-							row.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.12)))
-						} else {
-							row.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0x111827, 0.06)))
-						}
-					}
-					hoverLayer(&row, base, s.OnSurface, true)
 					row.OnClick(func() {
 						a.paletteOpen = false
 						a.navigate(page)
 						a.requestRebuild()
 					})
 					row.Children(func() {
-						Icon(navIcon(page), 12, 9, 20, s.OnSurfaceVariant)
-						Label(name, 46, 9, 14, s.OnSurface, false, pw-80)
+						if selected {
+							ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(10), style.Width(3), style.Height(rowH-24), style.Radius(1.5), style.Background(Col(t.blue))).IgnoreInput(true)
+						}
+						iconTile60(&t, navIcon(page), 10, 7, 30, boolColor(selected, t.blue, t.secondary))
+						label60(name, 50, 5, 13.5, boolColor(selected, t.blue, t.text), boolWeight(selected, 600, 500), pw-120).IgnoreInput(true)
+						if desc != "" {
+							label60(desc, 50, 24, 11.5, t.muted, 400, pw-120).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+						}
+						if selected {
+							rightLabel60("↵ 跳转", pw-76, 13, 52, 11.5, t.blue, true).IgnoreInput(true)
+						}
 					})
 				}
 				if len(matches) == 0 {
-					Label("未找到相关页面", 18, 70, 13, s.OnSurfaceVariant, false, pw-36)
+					centered60("未找到相关页面", 0, headH+6, pw, rowH, 13, t.secondary, 400).IgnoreInput(true)
 				}
+
+				// 底部快捷键提示条
+				rule60(&t, 0, ph-footH, pw)
+				label60("↑ ↓ 选择   ·   Enter 立即跳转   ·   Esc 关闭", 18, ph-footH+9, 11.5, t.muted, 400, pw-36).IgnoreInput(true)
 			})
 		})
 	})

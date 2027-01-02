@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
-	_ "time/tzdata"
 )
 
 func TestOpeningHonorsSavedSwitchAndLatestSnapshot(t *testing.T) {
@@ -29,35 +27,6 @@ func TestOpeningHonorsSavedSwitchAndLatestSnapshot(t *testing.T) {
 	tt.Frame()
 	if !a.signatureStart.IsZero() {
 		t.Fatal("disabled opening remained active")
-	}
-}
-
-func TestCalendarDateDistanceIgnoresTimeAndDST(t *testing.T) {
-	for _, zone := range []string{"Asia/Shanghai", "America/New_York"} {
-		loc, err := time.LoadLocation(zone)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, hour := range []int{0, 12, 23} {
-			_, days, err := calendarDateDistance("2026-03-09", time.Date(2026, 3, 8, hour, 45, 0, 0, loc))
-			if err != nil || days != 1 {
-				t.Fatalf("%s %d: %d %v", zone, hour, days, err)
-			}
-		}
-	}
-}
-
-func TestLeavingOverviewCancelsResize(t *testing.T) {
-	for _, leave := range []func(*App){func(a *App) { a.setOverviewView("scroll") }, func(a *App) { a.openOverviewCatalog("cards") }, func(a *App) { a.navigate(PageTodos) }} {
-		a := newTestApp(t)
-		a.loadOverview()
-		a.overview.edit = true
-		a.overview.resizing = "music"
-		a.overview.dragging = "clock"
-		leave(a)
-		if a.overview.resizing != "" || a.overview.dragging != "" || len(a.overview.config.Sizes) != 0 {
-			t.Fatal("leaving retained or committed transient resize")
-		}
 	}
 }
 

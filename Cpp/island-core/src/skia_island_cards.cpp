@@ -274,7 +274,7 @@ void drawCoverArt(SkCanvas& c, const Frame& frame, const Box& b, float radius) {
 
 // 右上角唯一按钮：直接替换原设置钮，用于循环切换三种音乐卡片样式（并列 / 纯歌词 / 纯播放器）
 void drawMusicTopActions(SkCanvas& c, const Frame& frame, float w, float alphaMul = 1.f) {
-    if (alphaMul <= 0.01f) return;
+    if (alphaMul <= 0.01f || frame.workbenchOpen) return;
     const Box sw = MusicLayout::modeSwitchBox(w);
     const bool swHot = frame.hover == Control::musicModeSwitch || frame.pressed == Control::musicModeSwitch;
     const bool swPressed = frame.pressed == Control::musicModeSwitch;
@@ -1000,108 +1000,122 @@ struct CardPainter {
     }
 
     void quota() const {
+        // 与常驻工作台 AI 额度页完全同源的双栏现代卡片（560×160）：
+        // 顶栏（Spark + AI 额度 + 套餐/来源徽标 + 刷新/控制中心/关闭）+ 左栏大号余量摘要 + 右栏 3 条细腻胶囊轨道
         const float qw = ActivityLayout::quotaWidth;
         const float qh = ActivityLayout::quotaHeight;
-        const std::wstring_view quotaBrand = !card.quotaRows.empty()
-            ? std::wstring_view(card.quotaRows[std::min(card.quotaFocus, card.quotaRows.size() - 1)].provider)
-            : std::wstring_view{};
-        if (quotaBrand.empty() || !drawBrandLogoSkia(c, quotaBrand, 30.f, 28.f, 24.f)) {
-            glyphs::drawIcon(c, Icon::Spark, 30.f, 28.f, 22.f, kPurple);
-        }
-        std::string headTitle = "AI 剩余额度";
-        std::string planBadge;
-        if (card.quotaRows.size() == 1) {
-            headTitle = wideToUtf8(card.quotaRows[0].name) + " · 剩余额度";
-            planBadge = wideToUtf8(card.quotaRows[0].plan);
-        } else if (card.quotaRows.size() > 1) {
-            headTitle = "AI 剩余额度 · " + std::to_string(card.quotaRows.size()) + " 个运行中";
-        }
-        const float badgeRight = qw - 54.f;
-        if (!planBadge.empty()) {
-            const float bw = std::clamp(measureLabel(planBadge, 11.f, 600) + 16.f, 48.f, 118.f);
-            fillRound(c, {badgeRight - bw, 17.f, bw, 22.f}, 11.f, argbF(0.20f, kPurple));
-            drawTextInBox(c, badgeRight - bw + 6.f, 17.f, bw - 12.f, 22.f, sc, planBadge, 11.f, 600, kTextPri, TextAlign::Center);
-            drawTextInBox(c, 48.f, 14.f, badgeRight - bw - 56.f, 28.f, sc, headTitle, 16.f, 600, kTextPri);
-        } else {
-            drawTextInBox(c, 48.f, 14.f, badgeRight - 52.f, 28.f, sc, headTitle, 16.f, 600, kTextPri);
+        glyphs::drawIcon(c, Icon::Spark, 32.f, 27.f, 18.f, kPurple, 2.f);
+        drawTextInBox(c, 46.f, 14.f, 76.f, 26.f, sc, "AI 额度", 15.f, 600, kTextPri);
+
+        const size_t rowCount = card.quotaRows.size();
+        const size_t activeIdx = rowCount > 0u ? std::min(card.quotaFocus, rowCount - 1u) : 0u;
+        if (rowCount == 1u && !card.quotaRows[0].plan.empty()) {
+            const std::string plan = wideToUtf8(card.quotaRows[0].plan);
+            const float bw = std::clamp(measureLabel(plan, 10.5f, 600) + 18.f, 48.f, 118.f);
+            fillRound(c, {118.f, 16.f, bw, 22.f}, 11.f, argbF(0.20f, kPurple));
+            drawTextInBox(c, 124.f, 16.f, bw - 12.f, 22.f, sc, plan, 10.5f, 600, kPurple, TextAlign::Center);
+        } else if (rowCount > 1u) {
+            const std::string countTag = std::to_string(rowCount) + " 个来源";
+            const float bw = std::clamp(measureLabel(countTag, 10.5f, 600) + 18.f, 62.f, 96.f);
+            fillRound(c, {118.f, 16.f, bw, 22.f}, 11.f, argbF(0.18f, kPurple));
+            drawTextInBox(c, 124.f, 16.f, bw - 12.f, 22.f, sc, countTag, 10.5f, 600, kPurple, TextAlign::Center);
         }
 
-        // 展平需要呈现的精细额度轨道（最多 4 条），携带完整名称、精确百分比与重置时刻/倒计时
+        const auto btns = ActivityLayout::quotaHeaderButtons(qw);
+        const auto topPill = [&](const Box& b, const std::string& label, uint32_t color, Control ctrl) {
+            const bool h = hot(ctrl), d = down(ctrl);
+            const float a = color ? (d ? 0.36f : h ? 0.28f : 0.20f) : (d ? 0.26f : h ? 0.18f : 0.11f);
+            fillRound(c, b, b.height * 0.5f, argbF(a, color ? color : 0xFFFFFFFFu));
+            drawTextInBox(c, b.left + 4.f, b.top, b.width - 8.f, b.height, sc, label, 11.f, 600,
+                          color ? color : kTextPri, TextAlign::Center);
+        };
+        topPill(btns[0], "刷新", kPurple, Control::primary);
+        topPill(btns[1], "控制中心", 0u, Control::auxiliary);
+
+        if (rowCount == 0u) {
+            fillRound(c, {qw * 0.5f - 16.f, 54.f, 32.f, 32.f}, 16.f, argbF(0.15f, kPurple));
+            glyphs::drawIcon(c, Icon::Spark, qw * 0.5f, 70.f, 18.f, kPurple, 2.f);
+            drawTextInBox(c, 24.f, 92.f, qw - 48.f, 22.f, sc,
+                          card.value.empty() ? "暂未检测到运行中的 AI 额度来源" : wideToUtf8(card.value),
+                          13.5f, 600, kTextPri, TextAlign::Center);
+            drawTextInBox(c, 24.f, 116.f, qw - 48.f, 18.f, sc,
+                          "在控制中心启用或添加来源后，点右上角刷新即可实时查看",
+                          11.f, 500, kTextSec, TextAlign::Center);
+            return;
+        }
+
+        const auto& active = card.quotaRows[activeIdx];
+        const float heroPct = active.hourPct >= 0.f ? active.hourPct
+                            : active.weekPct >= 0.f ? active.weekPct
+                                                    : active.percent;
+        const uint32_t heroCol = quotaColor(heroPct);
+
+        // 左栏主摘要：品牌 Logo + 名称/套餐 + 大号百分比 + 副标题
+        if (!drawBrandLogoSkia(c, active.provider, 38.f, 64.f, 26.f)) {
+            fillRound(c, {25.f, 51.f, 26.f, 26.f}, 8.f, argbF(0.18f, kPurple));
+            glyphs::drawIcon(c, Icon::Spark, 38.f, 64.f, 16.f, kPurple, 2.f);
+        }
+        drawTextInBox(c, 58.f, 50.f, 130.f, 18.f, sc, wideToUtf8(active.name.empty() ? active.provider : active.name),
+                      13.f, 600, kTextPri);
+        drawTextInBox(c, 58.f, 67.f, 130.f, 14.f, sc,
+                      wideToUtf8(!active.plan.empty() ? active.plan : (!active.status.empty() ? active.status : std::wstring(L"剩余可用"))),
+                      10.5f, 500, kTextSec);
+
+        const std::string heroText = heroPct >= 0.f ? formatPct(heroPct)
+                                                    : wideToUtf8(!active.detail.empty() ? active.detail : std::wstring(L"—"));
+        drawTextInBox(c, 26.f, 84.f, 162.f, 40.f, sc, heroText, heroText.size() > 5u ? 22.f : 34.f, 700, heroCol);
+        drawTextInBox(c, 26.f, 126.f, 162.f, 16.f, sc, heroPct >= 0.f ? "当前窗口剩余额度" : "状态摘要",
+                      10.f, 500, kTextMut);
+
+        fillRound(c, {194.f, 50.f, 1.f, qh - 68.f}, 0.5f, 0x1AFFFFFFu);
+
+        // 右栏细粒度额度轨道（最多 3 条，柔和圆角底托 + 精简轨道名 + 重置倒计时 + 精确百分比 + 进度条）
         struct TrackItem {
             std::string title;
             std::string reset;
             float pct = -1.f;
-            std::string fallbackValue;
+            std::string fallback;
         };
         std::vector<TrackItem> tracks;
-        const bool multiProvider = card.quotaRows.size() > 1;
-        const size_t perProviderMax = multiProvider ? 2u : 4u;
-        for (const auto& row : card.quotaRows) {
-            if (tracks.size() >= 4u) break;
-            if (!row.metrics.empty()) {
-                size_t added = 0;
-                for (const auto& m : row.metrics) {
-                    if (tracks.size() >= 4u || added >= perProviderMax) break;
-                    std::string label = wideToUtf8(m.label.empty() ? row.name : m.label);
-                    if (multiProvider && !row.name.empty()) {
-                        label = wideToUtf8(row.name) + " · " + label;
-                    }
-                    tracks.push_back({label, wideToUtf8(m.resetText), m.remaining, wideToUtf8(m.value)});
-                    ++added;
-                }
-            } else {
-                const float pct = row.hourPct >= 0.f ? row.hourPct : (row.weekPct >= 0.f ? row.weekPct : row.percent);
-                std::string sub;
-                if (row.hourPct >= 0.f && row.weekPct >= 0.f) {
-                    sub = "本周余量 " + formatPct(row.weekPct);
-                } else {
-                    sub = wideToUtf8(row.status);
-                }
-                tracks.push_back({wideToUtf8(row.name), sub, pct, wideToUtf8(row.detail.empty() ? row.status : row.detail)});
-            }
+        for (const auto& m : active.metrics) {
+            if (tracks.size() >= 3u) break;
+            tracks.push_back({wideToUtf8(island::workbench_ui::shortenQuotaLabel(m.label.empty() ? active.name : m.label)),
+                              wideToUtf8(m.resetText), m.remaining, wideToUtf8(m.value)});
         }
-
-        const float bodyX = 20.f;
-        const float bodyW = qw - 40.f;
-        const float bodyTop = 50.f;
-        const float bodyBottom = qh - 58.f;
         if (tracks.empty()) {
-            drawTextInBox(c, bodyX, bodyTop + 34.f, bodyW, 56.f, sc,
-                          card.value.empty() ? "当前未检测到运行中的 AI 工具" : wideToUtf8(card.value), 14.5f, 500, kTextSec, TextAlign::Center, 2);
-        } else {
-            const size_t n = tracks.size();
-            const float availH = bodyBottom - bodyTop;
-            const float rowH = std::min(36.f, availH / static_cast<float>(n));
-            const float startY = bodyTop + (availH - rowH * static_cast<float>(n)) * 0.5f;
-            for (size_t i = 0; i < n; ++i) {
-                const auto& tr = tracks[i];
-                const float ry = startY + static_cast<float>(i) * rowH;
-                const uint32_t col = quotaColor(tr.pct);
-                // 右侧百分比读数（例如 93.1% / 49.0%）
-                std::string pctText = tr.fallbackValue;
-                if (tr.pct >= 0.f) {
-                    char pbuf[24]{};
-                    std::snprintf(pbuf, sizeof(pbuf), "%.1f%%", std::clamp(tr.pct, 0.f, 100.f));
-                    pctText = pbuf;
-                }
-                constexpr float pctW = 54.f;
-                drawTextInBox(c, bodyX + bodyW - pctW, ry, pctW, 18.f, sc, pctText, 13.f, 700, col, TextAlign::Right);
-                // 重置时间文字（居中靠右贴近百分比，清晰展示重置时刻与倒计时）
-                float titleMaxW = bodyW - pctW - 8.f;
-                if (!tr.reset.empty()) {
-                    const float resetW = std::min(188.f, measureLabel(tr.reset, 11.f, 500) + 6.f);
-                    drawTextInBox(c, bodyX + bodyW - pctW - resetW - 6.f, ry + 1.f, resetW, 17.f, sc, tr.reset, 11.f, 500, kTextSec, TextAlign::Right);
-                    titleMaxW = std::max(80.f, bodyW - pctW - resetW - 14.f);
-                }
-                drawTextInBox(c, bodyX, ry, titleMaxW, 18.f, sc, tr.title, 13.f, 600, kTextPri);
-                // 下方 5dp 语义色细进度条
-                const float barY = ry + 23.f;
-                drawBar(c, bodyX, barY, bodyW, 5.f, tr.pct >= 0.f ? (tr.pct / 100.f) : 0.f, col);
+            if (active.hourPct >= 0.f) tracks.push_back({"5 小时窗口", wideToUtf8(active.status), active.hourPct, {}});
+            if (active.weekPct >= 0.f) tracks.push_back({"每周额度", {}, active.weekPct, {}});
+            if (tracks.empty()) {
+                tracks.push_back({wideToUtf8(active.name.empty() ? std::wstring(L"额度状态") : active.name),
+                                  wideToUtf8(active.status), active.percent, wideToUtf8(active.detail)});
             }
         }
-        const auto buttons = ActivityLayout::quotaButtons(qw, qh);
-        pill(buttons[0], "刷新额度", kPurple, Control::primary);
-        pill(buttons[1], "打开控制中心", 0u, Control::auxiliary);
+        const size_t n = tracks.size();
+        const float areaTop = 48.f, areaH = qh - 62.f;
+        const float rowStep = n == 1u ? 56.f : n == 2u ? 45.f : 31.f;
+        const float rowH = n == 1u ? 48.f : n == 2u ? 39.f : 28.f;
+        const float startY = areaTop + (areaH - (rowStep * static_cast<float>(n - 1u) + rowH)) * 0.5f;
+        const float stripX = 206.f, stripW = qw - 224.f;
+        for (size_t i = 0; i < n; ++i) {
+            const auto& tr = tracks[i];
+            const float ry = startY + static_cast<float>(i) * rowStep;
+            fillRound(c, {stripX, ry, stripW, rowH}, 8.f, 0x0EFFFFFFu);
+            const uint32_t col = quotaColor(tr.pct);
+            std::string pctText = tr.fallback.empty() ? "—" : tr.fallback;
+            if (tr.pct >= 0.f) {
+                char pbuf[24]{};
+                std::snprintf(pbuf, sizeof(pbuf), "%.1f%%", std::clamp(tr.pct, 0.f, 100.f));
+                pctText = pbuf;
+            }
+            const float textY = ry + (n == 3u ? 2.f : 5.f);
+            drawTextInBox(c, stripX + 10.f, textY, 134.f, 16.f, sc, tr.title, 11.5f, 600, kTextPri);
+            if (!tr.reset.empty()) {
+                drawTextInBox(c, stripX + 138.f, textY + 1.f, stripW - 196.f, 14.f, sc, tr.reset, 9.5f, 500, kTextSec, TextAlign::Right);
+            }
+            drawTextInBox(c, stripX + stripW - 56.f, textY, 46.f, 16.f, sc, pctText, 11.5f, 600, col, TextAlign::Right);
+            const float barY = ry + rowH - (n == 3u ? 6.5f : 10.f);
+            drawBar(c, stripX + 10.f, barY, stripW - 20.f, 4.4f, tr.pct >= 0.f ? (tr.pct / 100.f) : 0.f, col);
+        }
     }
 
     void calendar() const {

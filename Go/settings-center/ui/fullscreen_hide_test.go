@@ -11,8 +11,10 @@ import (
 func TestFullscreenAutoHideSwitch(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
+	a.Shell60 = true
 	a.State["pendingPage"] = ""
-	a.Page, a.SettingsTab, a.IslandTab = PageSettings, 130, 2
+	a.Page = PageIsland60
+	a.islandBaseTab = 0
 	const key = "HideIslandWhenFullscreen"
 	var values []bool
 	a.onCommand = func(name string, value any) {
@@ -24,11 +26,11 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 		values = append(values, checked)
 		a.settings()[key] = checked
 	}
-	tt := ui.NewTester(a.View, 1060, 760)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 820, Y: 460}, 0, 550)
+	tt.Scroll(ui.Point{X: 520, Y: 460}, 0, 420)
 	tt.Frame()
-	if err := tt.Click(key); err != nil {
+	if err := tt.Click("全屏应用自动隐藏"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -42,7 +44,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tt.Click(key); err != nil {
+	if err := tt.Click("全屏应用自动隐藏"); err != nil {
 		t.Fatal(err)
 	}
 	if len(values) != 2 || values[0] || !values[1] {

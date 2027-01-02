@@ -490,3 +490,31 @@ func weatherLabel60(weather map[string]any) string {
 	}
 	return "天气更新中"
 }
+
+type wirelessBattery struct {
+	id, name, kind string
+	percent        float64
+	known          bool
+}
+
+func (a *App) wirelessBatteries() []wirelessBattery {
+	metrics, _ := a.State["systemMetrics"].(map[string]any)
+	raw, _ := metrics["wirelessDevices"].([]any)
+	out := []wirelessBattery{}
+	seen := map[string]bool{}
+	for _, entry := range raw {
+		v, ok := entry.(map[string]any)
+		if !ok || !stateBool(v, "connected") {
+			continue
+		}
+		id := stateString(v, "", "id")
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		percent, known := stateFloat(v, "batteryPercent")
+		known = known && percent >= 0 && percent <= 100
+		out = append(out, wirelessBattery{id, stateString(v, "无线设备", "name"), stateString(v, "device", "kind"), percent, known})
+	}
+	return out
+}

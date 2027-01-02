@@ -118,7 +118,6 @@ func TestReloadProtectedPrefsAfterExternalFix(t *testing.T) {
 	if err := os.WriteFile(prefsPath, goodRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app.overview.loaded = true
 	app.layoutLoaded = true
 	app.islandDraft.loaded = true
 	if err := app.reloadProtectedPrefs(); err != nil {
@@ -130,7 +129,7 @@ func TestReloadProtectedPrefsAfterExternalFix(t *testing.T) {
 	if !app.Prefs.Dark || app.Prefs.Monet {
 		t.Fatalf("reloaded prefs did not pick up external edits: dark=%v monet=%v", app.Prefs.Dark, app.Prefs.Monet)
 	}
-	if app.overview.loaded || app.layoutLoaded || app.islandDraft.loaded {
+	if app.layoutLoaded || app.islandDraft.loaded {
 		t.Fatal("expected local store loaded flags to reset for reload on next access")
 	}
 	app.Prefs.Dark = false

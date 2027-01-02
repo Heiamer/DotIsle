@@ -28,10 +28,10 @@ func (a *App) revealGeneralSearch60(query string) {
 
 func (a *App) openBackupSettings60() {
 	a.openSettings(4)
-	if a.Shell60 {
-		a.general60.backupOpen = true
-		a.settingsPanel.generalTarget = generalBackup60
-	}
+
+	a.general60.backupOpen = true
+	a.settingsPanel.generalTarget = generalBackup60
+
 }
 
 // content60 lays out the page with the previous measurement first. Apply

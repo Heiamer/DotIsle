@@ -325,10 +325,6 @@ func isASCIIAlnum(b byte) bool {
 	return isASCIIAlpha(b) || isASCIIDigit(b)
 }
 
-func isHeaderKeyByte(b byte) bool {
-	return isASCIIAlnum(b) || b == '_' || b == '-'
-}
-
 func isFieldKeyByte(b byte) bool {
 	return isASCIIAlnum(b) || b == '_' || b == '-' || b == '.' || b == '[' || b == ']'
 }

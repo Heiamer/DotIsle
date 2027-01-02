@@ -195,6 +195,48 @@ template <class Painter> void glyph(Painter &p, Glyph kind, Box b, unsigned rgb,
     }
 }
 
+inline std::wstring shortenQuotaLabel(std::wstring_view raw) {
+    std::wstring out(raw);
+    const auto replaceAll = [&](std::wstring_view from, std::wstring_view to) {
+        size_t pos = 0;
+        while ((pos = out.find(from, pos)) != std::wstring::npos) {
+            out.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+    };
+    replaceAll(L"Gemini Models", L"Gemini");
+    replaceAll(L"Claude and GPT models", L"Claude & GPT");
+    replaceAll(L" · 5 小时", L" · 5小时");
+    return out;
+}
+
+template <class Painter> void paintDock(const Frame &frame, Painter &p) {
+    using L = WorkbenchLayout;
+    const auto &view = frame.workbenchView;
+    const auto page = view.page;
+    const unsigned navInk = frame.highContrast ? frame.hcWindowText : 0xf4f5f7u;
+    const unsigned mint = frame.highContrast ? frame.hcHighlight : 0xa9e6cdu;
+    const auto dock = L::dock(page);
+    p.round(dock, 13.f, frame.highContrast ? frame.hcWindowBg : 0x111215u, 1.f);
+    p.strokeRound(dock, 13.f, navInk, frame.highContrast ? .85f : .14f, 1.f);
+    const auto selected = L::navigationSelection(page, frame.workbenchPreviousPage, frame.workbenchPageMix);
+    p.round(selected, 14.f, navInk, .23f);
+    constexpr Glyph icons[]{Glyph::home,      Glyph::note,  Glyph::calendar,
+                            Glyph::stopwatch, Glyph::todos, Glyph::spark};
+    constexpr std::wstring_view names[]{L"首页", L"音乐", L"日程", L"专注", L"待办", L"额度"};
+    for (unsigned i = 0; i < 6u; ++i) {
+        const auto slot = L::navigationSlot(i, page, frame.workbenchPreviousPage, frame.workbenchPageMix);
+        const float fraction = std::clamp((slot.width - 27.f) / 22.f, 0.f, 1.f);
+        const float center = slot.left + slot.width * .5f;
+        glyph(p, icons[i], {center - 12.f - 9.f * fraction, slot.top + 1.f, 24.f, 24.f}, navInk);
+        if (fraction > .02f)
+            p.text({center - 1.f, slot.top, 26.f, slot.height}, names[i], 9.f, 600, navInk, fraction, false);
+    }
+    const auto pinBox = L::pinFor(page), closeBox = L::closeFor(page);
+    glyph(p, Glyph::pin, pinBox, frame.workbenchPinned ? mint : navInk, !frame.workbenchPending ? 1.f : .36f);
+    glyph(p, Glyph::close, closeBox, navInk, !frame.workbenchPending ? 1.f : .36f);
+}
+
 template <class Painter> void paint(const Frame &frame, Painter &p) {
     using L = WorkbenchLayout;
     const auto &s = *frame.activity->workbench;
@@ -804,7 +846,7 @@ template <class Painter> void paint(const Frame &frame, Painter &p) {
             std::vector<TrackRow> tracks;
             for (const auto &m : active.metrics) {
                 if (tracks.size() >= 3u) break;
-                tracks.push_back({m.label.empty() ? active.name : m.label, m.resetText, m.remaining, m.value});
+                tracks.push_back({shortenQuotaLabel(m.label.empty() ? active.name : m.label), m.resetText, m.remaining, m.value});
             }
             if (tracks.empty()) {
                 if (active.hourPct >= 0.f)
@@ -829,9 +871,9 @@ template <class Painter> void paint(const Frame &frame, Painter &p) {
                 const std::wstring pctStr =
                     tr.remaining >= 0.f ? fmtPct(tr.remaining, true) : (tr.fallback.empty() ? L"—" : tr.fallback);
                 const float textY = y + (n == 3u ? 2.f : 5.f);
-                p.text({strip.left + 10.f, textY, 120.f, 16.f}, tr.label, 11.f, 600, pri, 1.f, false);
+                p.text({strip.left + 10.f, textY, 134.f, 16.f}, tr.label, 11.f, 600, pri, 1.f, false);
                 if (!tr.reset.empty())
-                    p.text({strip.left + 124.f, textY + 1.f, 148.f, 14.f}, tr.reset, 9.f, 500, pri, .50f, false,
+                    p.text({strip.left + 138.f, textY + 1.f, 134.f, 14.f}, tr.reset, 9.f, 500, pri, .50f, false,
                            true);
                 p.text({strip.left + strip.width - 56.f, textY, 46.f, 16.f}, pctStr, 11.f, 600, col, 1.f, false,
                        true);
@@ -841,25 +883,7 @@ template <class Painter> void paint(const Frame &frame, Painter &p) {
             }
         }
     }
-    const unsigned navInk = frame.highContrast ? frame.hcWindowText : 0xf4f5f7u;
-    const auto dock = L::dock(page);
-    p.round(dock, 13.f, frame.highContrast ? frame.hcWindowBg : 0x111215u, 1.f);
-    p.strokeRound(dock, 13.f, navInk, frame.highContrast ? .85f : .14f, 1.f);
-    const auto selected = L::navigationSelection(page, frame.workbenchPreviousPage, frame.workbenchPageMix);
-    p.round(selected, 14.f, navInk, .23f);
-    constexpr Glyph icons[]{Glyph::home,      Glyph::note,  Glyph::calendar,
-                            Glyph::stopwatch, Glyph::todos, Glyph::spark};
-    constexpr std::wstring_view names[]{L"首页", L"音乐", L"日程", L"专注", L"待办", L"额度"};
-    for (unsigned i = 0; i < 6u; ++i) {
-        const auto slot = L::navigationSlot(i, page, frame.workbenchPreviousPage, frame.workbenchPageMix);
-        const float fraction = std::clamp((slot.width - 27.f) / 22.f, 0.f, 1.f);
-        const float center = slot.left + slot.width * .5f;
-        glyph(p, icons[i], {center - 12.f - 9.f * fraction, slot.top + 1.f, 24.f, 24.f}, navInk);
-        if (fraction > .02f)
-            p.text({center - 1.f, slot.top, 26.f, slot.height}, names[i], 9.f, 600, navInk, fraction, false);
-    }
-    icon(L::pinFor(page), Glyph::pin, frame.workbenchPinned ? mint : navInk);
-    icon(L::closeFor(page), Glyph::close, navInk);
+    paintDock(frame, p);
 }
 
 } // namespace island::workbench_ui

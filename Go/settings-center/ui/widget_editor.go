@@ -202,7 +202,6 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 
 func (a *App) widgetEditorView() {
 	e, p := a.widgetEditor, &a.Palette
-	s := &p.Scheme
 	open := true
 	dismiss := func() {
 		if !e.saving {
@@ -221,37 +220,39 @@ func (a *App) widgetEditorView() {
 		height += 54
 		errorTop += 54
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		backdrop.Style(style.Background(AlphaCol(0, .4)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		t := theme60(p)
+		backdrop.Style(style.Background(AlphaCol(0, 0.40)))
 		panel.Style(style.Width(560)).Style(style.Height(height))
-		if e.kind == "appFolder" {
-			setupDialogStyle(&panel, p)
-		} else {
-			overlayStyle(&panel, p)
-		}
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			Label("编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
-			a.dialogField(p, 28, 78, 504, "标题", &e.title, 60)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			icon60("widgets", 24, 22, 20, t.blue).IgnoreInput(true)
+			heading60("编辑"+widgetKindLabel(e.kind), 52, 20, 17, t.text, 444)
+			shellIconButton60(&t, "widget-editor-close", "关闭组件编辑", "close", 514, 16, 28, dismiss)
+			rule60(&t, 24, 60, 512)
+			a.dialogField(p, 24, 74, 512, "标题", &e.title, 60)
 			if e.field == "text" {
-				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(158), style.Width(504), style.Height(122))
-				surfaceStyle(&field, p, s.Container, FieldRadius)
-				Label(e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
+				ui.Box().Style(
+					style.Position(style.Absolute), style.Left(24), style.Top(154), style.Width(512), style.Height(124),
+					style.Radius(10), style.Background(Col(t.inset)),
+					hairline60(&t),
+				).IgnoreInput(true)
+				label60(e.label, 38, 162, 11.5, t.secondary, 500, 484)
 				valSig := ui.NewSignal(e.value)
 				ui.Effect(func() { e.value = valSig.Get() })
-				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(
+					style.Position(style.Absolute), style.Left(38), style.Top(186), style.Width(484), style.Height(82),
+					style.Font(UIFont), style.FontSize(13.5), style.TextColor(Col(t.text)),
+					style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent),
+				)
 			} else if e.field != "" {
-				a.dialogField(p, 28, configTop, 504, e.label, &e.value, e.limit)
+				a.dialogField(p, 24, configTop, 512, e.label, &e.value, e.limit)
 			}
 			if e.kind == "appFolder" {
 				a.appFolderEditorFields(p, e, configTop+dialogFieldHeight+14)
 			}
-			a.dialogField(p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
-			a.dialogField(p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
+			a.dialogField(p, 24, errorTop-76, 250, "不透明度（5–100%）", &e.opacity, 3)
+			a.dialogField(p, 286, errorTop-76, 250, "缩放（75–200%）", &e.scale, 3)
 			if e.material == "colorCard" {
 				colorRowY := errorTop - 130
 				defRGB := widgetDefaultCardColorRGB(e.kind)
@@ -261,15 +262,15 @@ func (a *App) widgetEditorView() {
 					curRGB = parsed
 					colorText = strings.ToUpper(e.cardColor)
 				}
-				Label("彩卡颜色", 28, colorRowY+10, 12, s.OnSurfaceVariant, true, 68)
+				label60("彩卡颜色", 24, colorRowY+10, 12, t.secondary, 500, 68)
 				ui.Box().Style(
-					style.Position(style.Absolute), style.Left(102), style.Top(colorRowY+6),
+					style.Position(style.Absolute), style.Left(98), style.Top(colorRowY+6),
 					style.Width(28), style.Height(28), style.Radius(8),
 					style.Background(Col(curRGB)),
-					style.BorderWidth(1), style.BorderColor(AlphaCol(s.OnSurface, 0.16)),
+					hairline60(&t),
 				).IgnoreInput(true)
 				pickerKey := "widget-editor-color-" + e.id
-				pickBtn := Button(p, pickerKey, 140, colorRowY+4, 152, 32, colorText, "", true, !e.saving, func() {
+				pickBtn := Button60(&t, pickerKey, 136, colorRowY+4, 152, 32, colorText, "", ButtonKindSecondary, !e.saving, func() {
 					a.openPickerCallback(pickerKey, widgetKindLabel(e.kind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
 						e.cardColor = hex
 						a.Refresh()
@@ -280,17 +281,18 @@ func (a *App) widgetEditorView() {
 				})
 				a.anchorPicker(pickBtn, pickerKey)
 				if e.cardColor != "" {
-					Button(p, "widget-editor-color-reset", 302, colorRowY+4, 88, 32, "恢复自动", "", true, !e.saving, func() {
+					Button60(&t, "widget-editor-color-reset", 296, colorRowY+4, 88, 32, "恢复自动", "", ButtonKindText, !e.saving, func() {
 						e.cardColor = ""
 						a.Refresh()
 					})
 				}
 			}
 			if e.err != "" {
-				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
+				label60(e.err, 24, errorTop, 12, t.red, 500, 512)
 			}
-			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, dismiss)
-			Button(p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
+			rule60(&t, 24, height-64, 512)
+			Button60(&t, "取消编辑组件", 336, height-50, 92, 34, "取消", "", ButtonKindSecondary, !e.saving, dismiss).Label("取消编辑组件")
+			Button60(&t, "保存桌面组件", 436, height-50, 100, 34, "保存", "check", ButtonKindPrimary, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) }).Label("保存桌面组件")
 		})
 	})
 	if !open && !e.saving {

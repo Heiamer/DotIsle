@@ -42,11 +42,10 @@ func flatBorder60(p *Palette) style.Color {
 	return AlphaCol(0x18181B, 0.115)
 }
 
-// overlayStyle 为弹窗、悬浮面板提供实色表面与唯一的大投影。
+// overlayStyle 为全站弹窗与浮层提供统一 6.0 现代原生表面（16px 圆角、纯净表面、1px 细边与柔和景深投影）。
 func overlayStyle(e *ui.Element, p *Palette) {
-	flatSurface60(e, p, p.Scheme.Container, OverlayRadius)
-	e.Style(style.Radius(OverlayRadius))
-	elevationStyle(e, p, elevationDialog)
+	t := theme60(p)
+	modalSurface60(e, &t)
 }
 
 func setupDialogStyle(e *ui.Element, p *Palette) { overlayStyle(e, p) }
@@ -131,7 +130,7 @@ func SegmentedKeyed(p *Palette, id string, x, y, w float32, labels []string, sel
 		id = strings.Join(labels, "|")
 	}
 	ui.Box().Key("seg-"+id).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(34)).Children(func() {
-		segmented60(&t, labels, 0, 0, w, 34, selected, onPick)
+		segmentedKeyed60(&t, id, labels, 0, 0, w, 34, selected, onPick)
 	})
 }
 

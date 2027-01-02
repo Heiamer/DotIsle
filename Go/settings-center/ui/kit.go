@@ -39,19 +39,6 @@ func MixCol(a, b uint32, t float64) style.Color {
 // The fixed line box keeps the original page measurements stable.
 func LineHeight(size float32) float32 { return size * 1.35 }
 
-// textLine uses the embedded Noto Sans SC family for Latin and Chinese content.
-func textLine(text string, size float32, rgb uint32, bold bool) ui.Element {
-	// TODO(mygo 1.0): .Font(textFamily(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .FixedLineHeight(LineHeight(size)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .TextColor(Col(rgb)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	t := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)))
-	if bold {
-		// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-		t = t.Style(style.FontWeight(500))
-	}
-	return t
-}
-
 // Label places one text line at (x, y) with the Vello label semantics; maxw cuts the
 // line with an ellipsis like the Vello clip.
 func Label(text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
@@ -157,7 +144,7 @@ func FieldOutline(x, y, w, h, radius float32, focused bool, rgb uint32) {
 // Button is the minimalist monochrome pill button: obsidian black in light mode,
 // pure ivory white in dark mode; tonal secondary uses frosted glass.
 func Button(p *Palette, label string, x, y, w, h float32, text, iconName string, tonal, enabled bool, onClick func()) *ui.Element {
-	if currentBuildApp != nil && currentBuildApp.Shell60 && w > h && text != "" {
+	if w > h && text != "" {
 		t := theme60(p)
 		kind := ButtonKindPrimary
 		if tonal {
@@ -278,109 +265,26 @@ func IconButton(p *Palette, label string, x, y, w, h float32, iconName string, f
 
 // Chip is the selection pill: minimalist muted unselected, pure white floating when selected.
 func Chip(p *Palette, label string, x, y, w, h float32, text string, selected bool, onClick func()) *ui.Element {
-	if currentBuildApp != nil && currentBuildApp.Shell60 {
-		t := theme60(p)
-		kind := ButtonKindInset
-		if selected {
-			kind = ButtonKindChipOn
-		}
-		btn := Button60(&t, label, x, y, w, h, text, "", kind, true, onClick)
-		btn.Label(label).AccessSelected(selected)
-		return btn
-	}
-	s := &p.Scheme
-	radius, bg, fg := float32(24), Col(s.SecondaryContainer), Col(s.OnSurfaceVariant)
-	if !p.HighContrast {
-		if p.Dark {
-			bg = AlphaCol(0xFFFFFF, 0.06)
-		} else {
-			bg = AlphaCol(0x111827, 0.05)
-		}
-	}
+
+	t := theme60(p)
+	kind := ButtonKindInset
 	if selected {
-		bg, fg = Col(s.Container), Col(s.OnSurface)
+		kind = ButtonKindChipOn
 	}
-	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center), style.Radius(radius), style.Background(bg), style.Cursor(style.CursorPointer)).Label(label)
-	if selected {
-		surfaceStyle(&e, p, s.Container, radius)
-	} else if !p.HighContrast {
-		e.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0x111827, 0.05)))
-		if p.Dark {
-			e.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.08)))
-		}
-	} else {
-		e.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
-	}
-	hoverLayer(&e, bg, s.OnSurface, true)
-	if onClick != nil {
-		e.OnClick(wrapClick(onClick))
-	}
-	e.Children(func() {
-		t := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(14), style.FixedLineHeight(LineHeight(14)), style.TextColor(fg), style.SingleLine(true))
-		if selected {
-			t.Style(style.FontWeight(500))
-		}
-	})
-	return &e
+	btn := Button60(&t, label, x, y, w, h, text, "", kind, true, onClick)
+	btn.Label(label).AccessSelected(selected)
+	return btn
+
 }
 
 // Keep old call sites centered in their 44dp slots while using the shell switch.
 func Switch(p *Palette, label string, x, y float32, on bool, onClick func()) *ui.Element {
-	if currentBuildApp != nil && currentBuildApp.Shell60 {
-		t := theme60(p)
-		btn := toggle60(&t, x+2, y+1, on, onClick)
-		btn.Key(fmt.Sprintf("switch-%.0f-%.0f-%s", x, y, label)).Label(label).AccessSelected(on)
-		return btn
-	}
-	s := &p.Scheme
-	track := s.SecondaryContainer
-	if on {
-		track = s.Primary
-	}
-	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
-	e := ui.ButtonBase().Key("switch-"+keyBase).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+1), style.Width(44), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label(label)
-	thumbCol := uint32(0xFFFFFF)
-	if on {
-		thumbCol = s.OnPrimary
-	} else if p.HighContrast {
-		thumbCol = s.OnSurface
-	}
-	if !p.HighContrast && on {
-		e.Style(
-			style.Background(Col(s.Primary)),
-			style.Hover(style.Background(Col(mixRGB(s.Primary, 0xFFFFFF, 0.08)))),
-		)
-	} else if !p.HighContrast && !on {
-		offBg := AlphaCol(0x000000, 0.16)
-		if p.Dark {
-			offBg = AlphaCol(0xFFFFFF, 0.25)
-		}
-		e.Style(style.Background(offBg))
-		hoverLayer(&e, offBg, s.OnSurface, true)
-	} else {
-		e.Style(style.Background(Col(track)))
-		e.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
-		hoverLayer(&e, Col(track), s.OnSurface, true)
-	}
-	if onClick != nil {
-		e.OnClick(wrapClick(onClick))
-	}
-	thumbOffset := float32(0)
-	if on {
-		thumbOffset = 20
-	}
-	e.Children(func() {
-		thumb := ui.Box().Key("switch-thumb-"+keyBase).Style(style.Position(style.Absolute), style.Left(3), style.Top(3), style.Width(18), style.Height(18), style.Radius(9), style.Background(Col(thumbCol))).IgnoreInput(true)
-		thumb.Style(style.X(appSpringValue(thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion)), style.Y(0))
-		if !p.HighContrast {
-			if !p.Dark {
-				thumb.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .14)}))
-			} else {
-				thumb.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .28)}))
-			}
-		}
-	})
-	return &e
+
+	t := theme60(p)
+	btn := toggle60(&t, x+2, y+1, on, onClick)
+	btn.Key(fmt.Sprintf("switch-%.0f-%.0f-%s", x, y, label)).Label(label).AccessSelected(on)
+	return btn
+
 }
 
 // ToggleRow is a settings row: title 16 at y+9, detail 12 at y+36, switch right.
@@ -501,4 +405,18 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+func clampF64(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func mixRGB(a, b uint32, t float64) uint32 {
+	return mix(a, b, clamp01(t))
 }

@@ -25,7 +25,7 @@ using namespace island::ai_quota;
 const std::wstring kValidId = L"0123456789abcdef0123456789abcdef";
 
 void testRegistryInvariants() {
-    CHECK(kRegistry.size() == 41);
+    CHECK(kRegistry.size() == 44);
 
     std::set<std::wstring> seenIds;
     int localCount = 0;
@@ -77,24 +77,30 @@ void testRegistryInvariants() {
         }
     }
 
-    CHECK(localCount == 4);
+    CHECK(localCount == 7);
     CHECK(profileCount == 14);
-    CHECK(implementedExternalCount == 5);
-    CHECK(unimplementedCount == 41 - localCount - implementedExternalCount);
+    CHECK(implementedExternalCount == 7);
+    CHECK(unimplementedCount == 44 - localCount - implementedExternalCount);
 
-    // 重点验证 Cursor 能力元数据
-    const auto* cursor = findProvider(L"cursor");
-    CHECK(cursor != nullptr);
-    CHECK(std::wstring_view(cursor->mode) == L"local");
-    CHECK(std::wstring_view(cursor->authKind) == L"none");
-    CHECK(!cursor->requiresDpapi);
-    CHECK(cursor->supportsLocalToggle);
-    CHECK(std::wstring_view(cursor->localSettingKey) == L"cursor");
-    CHECK(cursor->samplerImplemented);
-    CHECK(cursor->suggestedAgent != nullptr && std::wstring_view(cursor->suggestedAgent) == L"cursor");
+    // 重点验证新增本机来源（Cursor / Gemini CLI / GitHub Copilot / 本机聚合服务）
+    for (const auto& [id, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{
+             {L"cursor", L"cursor"},
+             {L"gemini", L"gemini"},
+             {L"copilot", L"copilot"},
+             {L"local-bridge", L"localBridge"},
+         }) {
+        const auto* info = findProvider(id);
+        CHECK(info != nullptr);
+        CHECK(std::wstring_view(info->mode) == L"local");
+        CHECK(std::wstring_view(info->authKind) == L"none");
+        CHECK(!info->requiresDpapi);
+        CHECK(info->supportsLocalToggle);
+        CHECK(std::wstring_view(info->localSettingKey) == key);
+        CHECK(info->samplerImplemented);
+    }
 
-    // 重点验证 5 个已实现外部采样器
-    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform", L"newapi", L"sub2api"}) {
+    // 重点验证 7 个已实现外部采样器
+    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform", L"glm-cn", L"glm-global", L"newapi", L"sub2api"}) {
         const auto* info = findProvider(id);
         CHECK(info != nullptr);
         CHECK(info->samplerImplemented);
@@ -107,14 +113,14 @@ void testRegistryInvariants() {
 }
 
 void testValidateProfileRejectsInvalidLocalAndUnimplemented() {
-    // 1. 拒绝所有本机开关来源（包括 cursor）
-    for (const wchar_t* id : {L"codex", L"claude", L"antigravity", L"cursor"}) {
+    // 1. 拒绝所有本机开关来源（含新增 gemini / copilot / local-bridge）
+    for (const wchar_t* id : {L"codex", L"claude", L"antigravity", L"cursor", L"gemini", L"copilot", L"local-bridge"}) {
         const auto res = validateProfileInput({kValidId, id, L"", L"Test"});
         CHECK(!res.ok);
         CHECK(!res.error.empty());
     }
 
-    // 2. 拒绝全部 14 个未实现 profile 来源以及其他未实现来源
+    // 2. 拒绝全部未实现来源
     for (const auto& item : kRegistry) {
         if (!item.samplerImplemented) {
             const auto res = validateProfileInput({kValidId, item.id, L"https://example.com", L"Test"});
@@ -124,7 +130,7 @@ void testValidateProfileRejectsInvalidLocalAndUnimplemented() {
     }
 
     // 3. 接受全部已实现外部来源
-    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform"}) {
+    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform", L"glm-cn", L"glm-global"}) {
         const auto res = validateProfileInput({kValidId, id, L"", L"My Key"});
         CHECK(res.ok);
         CHECK(res.error.empty());
@@ -155,7 +161,7 @@ void testValidateProfileRejectsInvalidLocalAndUnimplemented() {
 
 void testCleanUpgradeAndMissingDpapiDecisions() {
     // 全新安装（clean-install）：已实现来源但未写 DPAPI 文件 -> 必须报缺少凭据，绝不伪造已连接
-    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform", L"newapi", L"sub2api"}) {
+    for (const wchar_t* id : {L"deepseek", L"openrouter", L"kimi-platform", L"glm-cn", L"glm-global", L"newapi", L"sub2api"}) {
         const auto missing = decideExternalSample(id, false);
         CHECK(missing.action == ExternalSampleAction::MissingCredential);
         CHECK(std::wstring_view(missing.status) == L"未配置凭据或需重新登录");
@@ -170,7 +176,7 @@ void testCleanUpgradeAndMissingDpapiDecisions() {
     CHECK(std::wstring_view(migratedCursor.status) == L"已迁移至本机开关");
 
     // 升级迁移（upgrade）：旧 settings.json 若残留未实现 profile（如 commandcode / dsh）-> 明确返回待原生转译
-    for (const wchar_t* id : {L"commandcode", L"dsh", L"zcode", L"trae", L"doubao", L"glm-cn", L"custom"}) {
+    for (const wchar_t* id : {L"commandcode", L"dsh", L"zcode", L"trae", L"doubao", L"custom"}) {
         const auto dNoCred = decideExternalSample(id, false);
         CHECK(dNoCred.action == ExternalSampleAction::NotImplemented);
         CHECK(std::wstring_view(dNoCred.status) == L"待原生转译");
@@ -316,6 +322,102 @@ void testQuotaTimestampAndMoneyBoundarySafety() {
     CHECK(formatMoneyUtf8(99.5, "POINTS") == "99.50 POINTS");
 }
 
+void testLoopbackBridgeUrlAndParsers() {
+    using namespace island::ai_quota_parse;
+    const int64_t nowSec = 1760000000LL;
+
+    // 1. 环回桥接地址严格校验（仅允许 http://127.0.0.1:<port> 与 http://localhost:<port>）
+    const auto ok1 = validateLoopbackBridgeUrl("http://127.0.0.1:6736/v1/limits");
+    CHECK(ok1.ok && ok1.normalizedUrl == "http://127.0.0.1:6736/v1/limits");
+    const auto ok2 = validateLoopbackBridgeUrl("http://localhost:8080/usage");
+    CHECK(ok2.ok && ok2.normalizedUrl == "http://127.0.0.1:8080/usage");
+    CHECK(!validateLoopbackBridgeUrl("https://127.0.0.1:6736/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://192.168.1.10:6736/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://example.com:80/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://user:pass@127.0.0.1:6736/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://127.0.0.1/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://127.0.0.1:0/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://127.0.0.1:70000/v1/limits").ok);
+    CHECK(!validateLoopbackBridgeUrl("http://127.0.0.1:6736/v1/limits#frag").ok);
+
+    // 2. 协议 A：标准 /v1/limits 多来源对象解析
+    const std::string protoA = R"json({
+        "generatedAt": "2026-07-13T06:10:00Z",
+        "providers": {
+            "claude_work": {
+                "displayName": "Claude (Work)",
+                "plan": "Max",
+                "resources": {
+                    "session": {"kind": "consumption", "limit": 100, "remaining": 42, "utilization": 0.58, "resetsAt": 1760010800, "windowSeconds": 18000},
+                    "weekly": {"kind": "consumption", "limit": 1000, "remaining": 910, "utilization": 0.09, "resetsAt": 1760500000, "windowSeconds": 604800},
+                    "credits": {"kind": "balance", "unit": "USD", "available": 12.5}
+                }
+            }
+        }
+    })json";
+    const auto parsedA = parseLocalBridgeLimitsJson(protoA, nowSec);
+    CHECK(parsedA.size() == 1);
+    CHECK(parsedA[0].provider == "claude");
+    CHECK(parsedA[0].name == "Claude (Work)");
+    CHECK(parsedA[0].plan == "Max");
+    CHECK(std::fabs(parsedA[0].fiveHour - 42.0) < 0.1);
+    CHECK(std::fabs(parsedA[0].weekly - 91.0) < 0.1);
+    CHECK(parsedA[0].metrics.size() == 3);
+
+    // 3. 协议 B：标准数组窗口格式解析（忽略 error 项）
+    const std::string protoB = R"([
+        {
+            "provider": "copilot",
+            "usage": {
+                "plan": "Pro",
+                "windows": [
+                    {"name": "5-hour", "usedPercent": 23.5, "remainingPercent": 76.5, "resetAt": 1760012000},
+                    {"name": "weekly", "usedPercent": 15.0, "resetAt": 1760400000}
+                ]
+            }
+        },
+        {
+            "provider": "broken",
+            "error": {"code": 1, "message": "expired"}
+        }
+    ])";
+    const auto parsedB = parseLocalBridgeLimitsJson(protoB, nowSec);
+    CHECK(parsedB.size() == 1);
+    CHECK(parsedB[0].provider == "copilot");
+    CHECK(std::fabs(parsedB[0].fiveHour - 76.5) < 0.1);
+    CHECK(std::fabs(parsedB[0].weekly - 85.0) < 0.1);
+
+    // 4. 协议 C：单条简写推送格式
+    const std::string protoC = R"({"provider":"opencode","name":"OpenCode","fiveHour":64.0,"weekly":82.5,"resetAt":1760015000})";
+    const auto parsedC = parseLocalBridgeLimitsJson(protoC, nowSec);
+    CHECK(parsedC.size() == 1);
+    CHECK(parsedC[0].provider == "opencode");
+    CHECK(std::fabs(parsedC[0].fiveHour - 64.0) < 0.1);
+    CHECK(std::fabs(parsedC[0].weekly - 82.5) < 0.1);
+
+    // 5. 智谱 GLM 配额解析
+    const std::string glmJson = R"({"code":200,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":25,"nextResetTime":1760018000000},{"type":"TIME_LIMIT","unit":5,"number":1,"percentage":10}]}})";
+    const auto glm = parseGlmQuotaJson(glmJson, nowSec);
+    CHECK(glm.has_value());
+    CHECK(std::fabs(glm->fiveHour - 75.0) < 0.1);
+    CHECK(glm->metrics.size() == 2);
+    CHECK(glm->metrics[0].resetAt == 1760018000LL);
+
+    // 6. Gemini CLI 配额解析
+    const std::string geminiJson = R"({"buckets":[{"bucketId":"gemini-5h","displayName":"Gemini 5h","remainingFraction":0.82,"resetTime":"2026-09-21T01:13:02Z"},{"bucketId":"gemini-weekly","remainingFraction":0.50,"resetTime":"2026-09-28T00:00:00Z"}]})";
+    const auto gem = parseGeminiQuotaJson(geminiJson, nowSec);
+    CHECK(gem.has_value());
+    CHECK(std::fabs(gem->fiveHour - 82.0) < 0.1);
+    CHECK(std::fabs(gem->weekly - 50.0) < 0.1);
+
+    // 7. GitHub Copilot 配额解析
+    const std::string copilotJson = R"({"quota_reset_date":"2027-02-01","quota_snapshots":{"premium_interactions":{"percent_remaining":73.4},"chat":{"unlimited":true}}})";
+    const auto cop = parseCopilotQuotaJson(copilotJson, nowSec);
+    CHECK(cop.has_value());
+    CHECK(std::fabs(cop->weekly - 73.4) < 0.1);
+    CHECK(cop->metrics.size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -325,6 +427,7 @@ int main() {
     testMalformedJsonTypeSafetyContract();
     testAntigravityWeeklyOnlyCountsGemini();
     testQuotaTimestampAndMoneyBoundarySafety();
+    testLoopbackBridgeUrlAndParsers();
     std::printf("ai_quota_test PASS\n");
     return 0;
 }

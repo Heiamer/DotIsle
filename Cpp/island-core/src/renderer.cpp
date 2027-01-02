@@ -3466,11 +3466,51 @@ struct Renderer::Resources {
     void paintWorkbench(const Frame& frame, const Matrix3x2F& origin, float opacity = 1.f) {
         if (!workbench_ui::active(frame) || opacity <= .01f) return;
         const auto fit = WorkbenchLayout::fit(frame.width,frame.height,frame.workbenchView.page);
-        dc->SetTransform(Matrix3x2F::Scale(fit.scale,fit.scale) * Matrix3x2F::Translation(fit.left,fit.top) * origin);
+        const auto panelOrigin = Matrix3x2F::Scale(fit.scale,fit.scale) * Matrix3x2F::Translation(fit.left,fit.top) * origin;
+        dc->SetTransform(panelOrigin);
+        if (frame.workbenchView.page == WorkbenchPage::music) {
+            // 直接复用点屿现成旗舰双栏音乐展开卡（560×192：封面/歌名/自定义进度条滑块/逐字卡拉OK歌词/动态频谱/完整播控）
+            Frame musicFrame = frame;
+            musicFrame.width = MusicLayout::expandedWidth;
+            musicFrame.height = MusicLayout::expandedHeight;
+            musicFrame.radius = WorkbenchLayout::bodyRadius;
+            musicFrame.musicCardMode = MusicCardMode::Split;
+            musicFrame.prevMusicCardMode = MusicCardMode::Split;
+            musicFrame.musicModeMix = 1.f;
+            musicFrame.pagerTotal = 0;
+            musicFrame.pagerDotsAlpha = 0.f;
+            if (musicFrame.live && std::isfinite(musicFrame.live->duration) && musicFrame.live->duration > 0.) {
+                musicFrame.duration = static_cast<float>(musicFrame.live->duration);
+                if (musicFrame.pressed != Control::seek) {
+                    musicFrame.progress = workbench_ui::musicProgress(frame);
+                }
+            }
+            if (musicFrame.activity) {
+                transport.prepare(dc.Get(), demoCover, musicFrame.activity->transport);
+                progress.prepare(dc.Get(), musicFrame.activity->style, 0xffffff);
+            }
+            dc->PushAxisAlignedClip(RectF(0.f, 0.f, MusicLayout::expandedWidth, MusicLayout::expandedHeight), D2D1_ANTIALIAS_MODE_ALIASED);
 #ifdef DOTISLE_HAS_SKIA
-        const auto signature = skia_island::hashWorkbench(frame,scale);
+            paintMusicDualExpanded(musicFrame, panelOrigin, opacity, skiaMusicSlot);
+#else
+            paintMusicDualExpanded(musicFrame, panelOrigin, opacity);
+#endif
+            dc->PopAxisAlignedClip();
+            dc->SetTransform(panelOrigin);
+            if (opacity < 1.f) dc->PushLayer(LayerParameters1(InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                Matrix3x2F::Identity(),opacity),nullptr);
+            WorkbenchPainter painter{*this};
+            workbench_ui::paintDock(frame,painter);
+            ink->SetOpacity(1.f); ink->SetColor(ColorF(ColorF::White));
+            if (opacity < 1.f) dc->PopLayer();
+            dc->SetTransform(origin);
+            return;
+        }
+#ifdef DOTISLE_HAS_SKIA
+        const float renderScale = std::clamp(scale * fit.scale, .5f, 4.f);
+        const auto signature = skia_island::hashWorkbench(frame,renderScale);
         if (drawSkiaLayer(skiaWorkbenchSlot,signature,WorkbenchLayout::widthFor(frame.workbenchView.page),WorkbenchLayout::heightFor(frame.workbenchView.page),opacity,
-            [&](skia_island::RenderedLayer& out) { return skia_island::renderWorkbench(frame,scale,out); })) {
+            [&](skia_island::RenderedLayer& out) { return skia_island::renderWorkbench(frame,renderScale,out); })) {
             dc->SetTransform(origin); return;
         }
 #endif
@@ -3947,50 +3987,88 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::quota) {
-            // AI 额度卡片：优先绘制当前聚焦 Agent 的专属品牌图标 + 标题 + 源数徽标 + 双环槽 + 底部双胶囊
-            const std::wstring_view quotaBrand = !card.quotaRows.empty()
-                ? std::wstring_view(card.quotaRows[std::min(card.quotaFocus, card.quotaRows.size() - 1)].provider)
-                : std::wstring_view{};
-            if (quotaBrand.empty() || !quotaLogos.draw(dc.Get(), quotaBrand, true, 30.f, 22.f, 24.f, headerAlpha)) {
-                drawIconTileBackdrop(18.f, 10.f, 24.f, 7.5f, icnPurple, headerAlpha, 0.20f);
-                drawCachedText(64, L"⚡", 12.5f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, 24.f, 24.f,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
-            }
-            drawCachedText(65, L"AI 剩余额度", 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 50.f, 10.f, 160.f, 24.f,
+            // 与常驻工作台 AI 额度页完全同源的双栏现代卡片（560×160 D2D1 降级路径）
+            const auto btns = ActivityLayout::quotaHeaderButtons(w);
+            drawCachedText(64, L"✦", 14.f, DWRITE_FONT_WEIGHT_BOLD, 22.f, 15.f, 20.f, 22.f,
+                DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
+            drawCachedText(65, L"AI 额度", 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 46.f, 14.f, 76.f, 26.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            const unsigned n = std::min(4u, static_cast<unsigned>(card.quotaRows.size()));
-            if (n > 0) {
-                drawStatusBadge(w - 118.f, 12.f, 68.f, 22.f, std::to_wstring(card.quotaRows.size()) + L" 个来源",
-                    66, icnPurple, headerAlpha, 11.f);
-            } else {
-                drawCachedText(67, card.value, 15.f, DWRITE_FONT_WEIGHT_MEDIUM, 20.f, 48.f, w - 40.f, 52.f,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, icnSecondary, ea * 0.72f);
+            const size_t rowCount = card.quotaRows.size();
+            const size_t activeIdx = rowCount > 0u ? std::min(card.quotaFocus, rowCount - 1u) : 0u;
+            if (rowCount == 1u && !card.quotaRows[0].plan.empty()) {
+                drawStatusBadge(118.f, 16.f, 72.f, 22.f, card.quotaRows[0].plan, 66, icnPurple, headerAlpha, 10.5f);
+            } else if (rowCount > 1u) {
+                drawStatusBadge(118.f, 16.f, 72.f, 22.f, std::to_wstring(rowCount) + L" 个来源", 66, icnPurple, headerAlpha, 10.5f);
             }
-            const float gapX = 8.f, gapY = 6.f;
-            const float tileW = n <= 1 ? (w - 36.f) : (w - 36.f - gapX) * 0.5f;
-            const float tileH = n > 2 ? 35.f : 72.f;
-            for (unsigned i = 0; i < n; ++i) {
-                const auto& row = card.quotaRows[i];
-                const float x = 18.f + (i % 2) * (tileW + gapX);
-                const float y = 41.f + (i / 2) * (tileH + gapY);
-                const float cy = y + tileH * 0.5f;
-                const float r = n > 2 ? 12.5f : 21.f;
+            drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                L"刷新", 82, headerAlpha, origin, 11.f, icnPurple, false);
+            drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
+                L"控制中心", 83, headerAlpha, origin, 11.f);
+            if (rowCount == 0u) {
+                drawCachedText(67, card.value.empty() ? L"暂未检测到运行中的 AI 额度来源" : card.value,
+                    14.f, DWRITE_FONT_WEIGHT_MEDIUM, 24.f, 84.f, w - 48.f, 24.f,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, icnSecondary, ea * 0.78f);
+                return;
+            }
+            const auto& active = card.quotaRows[activeIdx];
+            const float heroPct = active.hourPct >= 0.f ? active.hourPct : (active.weekPct >= 0.f ? active.weekPct : active.percent);
+            const unsigned heroCol = heroPct < 0.f ? icnSecondary : (heroPct <= 10.f ? icnRed : heroPct <= 30.f ? icnOrange : icnGreen);
+            if (!quotaLogos.draw(dc.Get(), active.provider, true, 38.f, 64.f, 26.f, ea)) {
+                drawIconTileBackdrop(25.f, 51.f, 26.f, 8.f, icnPurple, ea, 0.20f);
+            }
+            drawCachedText(67, active.name.empty() ? active.provider : active.name, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                58.f, 50.f, 130.f, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            drawCachedText(68, !active.plan.empty() ? active.plan : (!active.status.empty() ? active.status : std::wstring(L"剩余可用")),
+                10.5f, DWRITE_FONT_WEIGHT_MEDIUM, 58.f, 67.f, 130.f, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.80f);
+            const std::wstring heroStr = heroPct >= 0.f ? (std::to_wstring(static_cast<int>(std::lround(std::clamp(heroPct, 0.f, 100.f)))) + L"%")
+                                                        : (!active.detail.empty() ? active.detail : std::wstring(L"—"));
+            drawCachedText(69, heroStr, heroStr.size() > 5u ? 20.f : 32.f, DWRITE_FONT_WEIGHT_BOLD,
+                26.f, 84.f, 162.f, 40.f, DWRITE_TEXT_ALIGNMENT_LEADING, heroCol, ea, true);
+            drawCachedText(70, heroPct >= 0.f ? L"当前窗口剩余额度" : L"状态摘要", 10.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                26.f, 126.f, 162.f, 16.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.50f);
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity(0.10f * ea);
+            dc->FillRectangle(RectF(194.f, 50.f, 195.f, h - 18.f), ink.Get());
+            struct D2dTrack { std::wstring label, reset, fallback; float pct = -1.f; };
+            std::vector<D2dTrack> tracks;
+            for (const auto& m : active.metrics) {
+                if (tracks.size() >= 3u) break;
+                tracks.push_back({workbench_ui::shortenQuotaLabel(m.label.empty() ? active.name : m.label), m.resetText, m.value, m.remaining});
+            }
+            if (tracks.empty()) {
+                if (active.hourPct >= 0.f) tracks.push_back({L"5 小时窗口", active.status, {}, active.hourPct});
+                if (active.weekPct >= 0.f) tracks.push_back({L"每周额度", {}, {}, active.weekPct});
+                if (tracks.empty()) tracks.push_back({active.name.empty() ? L"额度状态" : active.name, active.status, active.detail, active.percent});
+            }
+            const size_t n = tracks.size();
+            const float areaTop = 48.f, areaH = h - 62.f;
+            const float rowStep = n == 1u ? 56.f : n == 2u ? 45.f : 31.f;
+            const float rowH = n == 1u ? 48.f : n == 2u ? 39.f : 28.f;
+            const float startY = areaTop + (areaH - (rowStep * static_cast<float>(n - 1u) + rowH)) * 0.5f;
+            const float stripX = 206.f, stripW = w - 224.f;
+            for (size_t i = 0; i < n; ++i) {
+                const auto& tr = tracks[i];
+                const float ry = startY + static_cast<float>(i) * rowStep;
                 ink->SetColor(ColorF(0xffffffu));
                 ink->SetOpacity(0.06f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(x, y, x + tileW, y + tileH), 12.f, 12.f), ink.Get());
-                drawQuotaTileGlyph(row, x + r + 8.f, cy, r, ea);
-                const float tx = x + 2.f * r + 16.f;
-                const float tw = std::max(36.f, x + tileW - tx - 8.f);
-                drawCachedText(67 + 2 * i, row.name, n > 2 ? 12.5f : 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    tx, cy - (n > 2 ? 15.f : 18.f), tw, n > 2 ? 16.f : 20.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(68 + 2 * i, quotaSummary(row), n > 2 ? 10.5f : 12.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    tx, cy + 1.f, tw, n > 2 ? 14.f : 17.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.72f, true);
+                dc->FillRoundedRectangle(RoundedRect(RectF(stripX, ry, stripX + stripW, ry + rowH), 8.f, 8.f), ink.Get());
+                const unsigned col = tr.pct < 0.f ? icnSecondary : (tr.pct <= 10.f ? icnRed : tr.pct <= 30.f ? icnOrange : icnGreen);
+                wchar_t pbuf[24]{};
+                std::wstring pctStr = tr.fallback.empty() ? L"—" : tr.fallback;
+                if (tr.pct >= 0.f) { std::swprintf(pbuf, 24, L"%.1f%%", std::clamp(tr.pct, 0.f, 100.f)); pctStr = pbuf; }
+                const float ty = ry + (n == 3u ? 2.f : 5.f);
+                drawCachedUiText(tr.label, stripX + 10.f, ty, 134.f, 16.f, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, ea, DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (!tr.reset.empty()) drawCachedUiText(tr.reset, stripX + 138.f, ty + 1.f, stripW - 196.f, 14.f, 9.5f, DWRITE_FONT_WEIGHT_MEDIUM, icnSecondary, ea * 0.65f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                drawCachedUiText(pctStr, stripX + stripW - 56.f, ty, 46.f, 16.f, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, col, ea, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
+                const float barY = ry + rowH - (n == 3u ? 8.5f : 12.f);
+                ink->SetColor(ColorF(0xffffffu)); ink->SetOpacity(0.16f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(stripX + 10.f, barY, stripX + stripW - 10.f, barY + 4.4f), 2.2f, 2.2f), ink.Get());
+                if (tr.pct > 0.f) {
+                    const float fw = std::max(4.4f, (stripW - 20.f) * std::clamp(tr.pct / 100.f, 0.f, 1.f));
+                    ink->SetColor(ColorF(col)); ink->SetOpacity(ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(stripX + 10.f, barY, stripX + 10.f + fw, barY + 4.4f), 2.2f, 2.2f), ink.Get());
+                }
             }
-            auto btns = ActivityLayout::quotaButtons(w, h);
-            drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                L"刷新额度", 82, ea, origin, 13.f, icnPurple, false);
-            drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                L"控制中心", 83, ea, origin, 13.f);
             return;
         }
 
@@ -7133,8 +7211,8 @@ struct Renderer::Resources {
         const std::wstring songArtist = frame.live && !frame.live->artist.empty() ? frame.live->artist
             : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : L"等待播放器同步");
 
-        // 1) 右上角唯一模式切换按钮（D2D1 降级路径与 Skia 路径 100% 对齐坐标，原设置按钮已替换）
-        {
+        // 1) 右上角唯一模式切换按钮（D2D1 降级路径与 Skia 路径 100% 对齐坐标；工作台内固定并列模式不显示切换钮）
+        if (!frame.workbenchOpen) {
             const Box swBox = MusicLayout::modeSwitchBox(w);
             const float scx = swBox.left + swBox.width * 0.5f;
             const float scy = swBox.top + swBox.height * 0.5f;

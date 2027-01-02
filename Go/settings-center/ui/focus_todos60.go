@@ -371,28 +371,6 @@ func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string 
 	return "今天"
 }
 
-func parseTodoColor60(text string) uint32 {
-	if len(text) != 7 || text[0] != '#' {
-		return 0
-	}
-	value := uint32(0)
-	for i := 1; i < 7; i++ {
-		c := text[i]
-		value <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			value |= uint32(c - '0')
-		case c >= 'a' && c <= 'f':
-			value |= uint32(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			value |= uint32(c-'A') + 10
-		default:
-			return 0
-		}
-	}
-	return value
-}
-
 func (a *App) startEditFocusTodo60(todo goTodo) {
 	a.todoEditID60 = todo.ID
 	a.todoEditDraft60 = todo.Title

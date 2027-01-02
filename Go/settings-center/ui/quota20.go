@@ -22,7 +22,7 @@ type quotaTimelinePoint struct {
 func quotaSpanDurationSec60(span int) int64 {
 	switch span {
 	case 0:
-		return 3600
+		return 6 * 3600
 	case 1:
 		return 24 * 3600
 	case 3:
@@ -32,21 +32,44 @@ func quotaSpanDurationSec60(span int) int64 {
 	}
 }
 
+func quotaSpanLabel60(span int) string {
+	switch span {
+	case 0:
+		return "近 6 小时"
+	case 1:
+		return "近 24 小时"
+	case 3:
+		return "近 30 天"
+	default:
+		return "近 7 天"
+	}
+}
+
 func quotaFormatResetCountdown60(resetAt int64, now int64) string {
 	if resetAt <= now {
 		return ""
 	}
 	diff := resetAt - now
 	if diff >= 86400 {
-		return fmt.Sprintf("%.1f 天后", float64(diff)/86400.0)
+		days := diff / 86400
+		hours := (diff % 86400) / 3600
+		if hours > 0 {
+			return fmt.Sprintf("%d 天 %d 小时", days, hours)
+		}
+		return fmt.Sprintf("%d 天", days)
 	}
 	if diff >= 3600 {
-		return fmt.Sprintf("%.1f 小时后", float64(diff)/3600.0)
+		hours := diff / 3600
+		mins := (diff % 3600) / 60
+		if mins > 0 {
+			return fmt.Sprintf("%d 小时 %d 分", hours, mins)
+		}
+		return fmt.Sprintf("%d 小时", hours)
 	}
-	return fmt.Sprintf("%d 分钟后", max(1, int(diff/60)))
+	return fmt.Sprintf("%d 分钟", max(1, int(diff/60)))
 }
 
-// quotaFormatResetShort60 根据与当前日期的关系格式化简明重置时刻（当天显示 21:24，跨天显示 12/31 11:57）。
+// quotaFormatResetShort60 根据与当前日期的关系格式化简明重置时刻（当天显示 今日 21:24，跨天显示 01/03 11:57）。
 func quotaFormatResetShort60(resetAt int64, nowSec int64) string {
 	if resetAt <= 0 {
 		return ""
@@ -54,7 +77,7 @@ func quotaFormatResetShort60(resetAt int64, nowSec int64) string {
 	rt := time.Unix(resetAt, 0)
 	nt := time.Unix(nowSec, 0)
 	if rt.Year() == nt.Year() && rt.YearDay() == nt.YearDay() {
-		return rt.Format("15:04")
+		return "今日 " + rt.Format("15:04")
 	}
 	if rt.Year() == nt.Year() {
 		return rt.Format("01/02 15:04")
@@ -70,15 +93,12 @@ func quotaShortMetricLabel60(raw string) string {
 	return s
 }
 
-func quotaClampOffset60(off int64) int64 {
-	const maxOff = 30 * 24 * 3600
-	if off < -maxOff {
-		return -maxOff
+func quotaShortPinLabel60(label string) string {
+	r := []rune(strings.TrimSpace(label))
+	if len(r) > 10 {
+		return string(r[:9]) + "…"
 	}
-	if off > maxOff {
-		return maxOff
-	}
-	return off
+	return string(r)
 }
 
 func quotaHistoryFromState60(state map[string]any) []quotaTimelinePoint {
@@ -112,386 +132,512 @@ func quotaHistoryFromState60(state map[string]any) []quotaTimelinePoint {
 func quotaProviderAccent60(t *tokens60, provider string) uint32 {
 	switch strings.ToLower(provider) {
 	case "antigravity":
-		return 0x38BDF8
+		return 0x0EA5E9
 	case "codex":
-		return 0x60A5FA
+		return 0x2563EB
 	case "cursor":
-		return 0xF59E0B
+		return 0xD97706
 	case "claude":
-		return 0xFB923C
+		return 0xEA580C
 	default:
 		return t.blue
 	}
 }
 
+// quotaSeriesPalette60 为同一服务商下的多条模型额度曲线分配高区分度纯色。
+var quotaSeriesPalette60 = [...]uint32{
+	0x2563EB, 0x10B981, 0xF59E0B, 0x8B5CF6, 0xEC4899, 0x06B6D4,
+}
+
+type quotaMetricSeries60 struct {
+	rawLabel   string
+	shortLabel string
+	remaining  float64
+	resetAt    int64
+	accent     uint32
+	points     []quotaTimelinePoint
+}
+
+// quotaTimelineBoard60 以「3 联关键指标摘要 + 大画幅平滑面积折线图 + 重置倒计时排期」重构 AI 额度趋势看板。
 func (a *App) quotaTimelineBoard60(t *tokens60, readings []map[string]any, history []quotaTimelinePoint, x, y, w float32) float32 {
-	const overviewH float32 = 58
-	const rulerH float32 = 30
-	const groupHeadH float32 = 40
-	const trackRowH float32 = 58
-	leftColW := min(float32(256), max(float32(204), w*0.28))
-
-	// 计算总高度与所有重置时间节点（供顶部总览条标注与一键跳转）
-	type resetMarker struct {
-		at     int64
-		accent uint32
-	}
-	var allResets []resetMarker
-	var maxResetAt int64
-	totalH := overviewH + rulerH + 8
-	for _, r := range readings {
-		prov := stateString(r, "", "provider")
-		acc := quotaProviderAccent60(t, prov)
-		metrics, _ := r["metrics"].([]any)
-		rows := len(metrics)
-		if rows == 0 {
-			rows = 1
-		}
-		totalH += groupHeadH + float32(rows)*trackRowH
-		for _, item := range metrics {
-			if m, ok := item.(map[string]any); ok {
-				if rf, okR := stateFloat(m, "resetAt"); okR && int64(rf) > 0 {
-					rt := int64(rf)
-					allResets = append(allResets, resetMarker{at: rt, accent: acc})
-					if rt > maxResetAt {
-						maxResetAt = rt
-					}
-				}
-			}
-		}
-	}
-	card60(t, x, y, w, totalH, themes.RadiusCard60)
-
+	const gap = themes.CardGap60
 	nowSec := time.Now().Unix()
 	spanSec := quotaSpanDurationSec60(a.quotaSpan60)
-	// 时间轴窗口：左侧默认占 32% 显示过去消耗，右侧占 68% 展示未来自动重置标尺，并叠加水平拖动偏移量
-	pastSec := int64(float64(spanSec) * 0.32)
-	winStart := nowSec - pastSec + a.quotaOffsetSec60
-	winEnd := winStart + spanSec
+	winStart := nowSec - spanSec
+	winEnd := nowSec
 
-	// 顶部总览迷你时间轴条（覆盖过去 1 个跨度到最远重置节点之后，支持点击/拖动定位）
-	ovStart := min(nowSec-spanSec, winStart-spanSec/4)
-	ovEnd := max(nowSec+spanSec*2, winEnd+spanSec/4)
-	if maxResetAt > nowSec && maxResetAt+spanSec/3 > ovEnd {
-		ovEnd = maxResetAt + spanSec/3
-	}
-	ovSpan := max(int64(3600), ovEnd-ovStart)
-
-	label60("总览", x+16, y+10, 12, t.secondary, 600, 38)
-	spanTitle := []string{"1 小时窗口", "24 小时窗口", "7 天窗口", "30 天账期"}[a.quotaSpan60]
-	label60(spanTitle+" · 拖动轨道或点总览条浏览重置节点", x+52, y+10, 11.5, t.muted, 400, max(float32(140), w-330)).Style(style.Overflow(style.Clip))
-	rangeText := fmt.Sprintf("%s — %s", time.Unix(winStart, 0).Format("1月2日 15:04"), time.Unix(winEnd, 0).Format("1月2日 15:04"))
-	rightLabel60(rangeText, x+w-264, y+10, 248, 11.5, t.secondary, false)
-
-	ovBarW := w - 32
-	// 使用 ui.ButtonBase 接管底层鼠标捕获，保证按下拖动与点击定位均可流畅触发 PointerMove
-	ovBar := ui.ButtonBase().Key("quota-overview-bar").Style(
-		style.Position(style.Absolute), style.Left(x+16), style.Top(y+31), style.Width(ovBarW), style.Height(18),
-		style.Radius(5), style.Background(Col(t.inset)), style.Cursor(style.CursorPointer),
-		style.BorderWidth(0),
-	).Label("拖动或点击时间轴总览")
-	ovBar.Draw(func(pc *ui.Painter, rect ui.Rect) {
-		ticks := 24
-		for i := 0; i <= ticks; i++ {
-			tx := rect.X + rect.W*float32(i)/float32(ticks)
-			h := float32(4)
-			if i%4 == 0 {
-				h = 8
+	// 1. 汇总关键指标（最近重置、最低余量、轨道数与有效采样点数）
+	var (
+		nextResetAt    int64
+		nextResetLabel string
+		lowestRem      = 101.0
+		lowestLabel    string
+		trackCount     int
+		sampleCount    int
+	)
+	for _, r := range readings {
+		provider := stateString(r, "", "provider")
+		provName := stateString(r, "AI 来源", "name")
+		metrics, _ := r["metrics"].([]any)
+		for _, item := range metrics {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
 			}
-			pc.Fill(ui.Rect{X: tx, Y: rect.Y + rect.H - h, W: 1, H: h}, AlphaCol(t.text, 0.14), 0)
-		}
-		// 绘制各模型未来重置节点标记
-		for _, rm := range allResets {
-			if rm.at >= ovStart && rm.at <= ovEnd {
-				rx := rect.X + rect.W*float32(rm.at-ovStart)/float32(ovSpan)
-				pc.Fill(ui.Rect{X: rx - 1, Y: rect.Y + 2, W: 2, H: rect.H - 4}, AlphaCol(rm.accent, 0.85), 1)
+			rem, hasRem := stateFloat(m, "remaining")
+			if !hasRem {
+				continue
 			}
-		}
-		// 当前时刻竖线
-		if nowSec >= ovStart && nowSec <= ovEnd {
-			nx := rect.X + rect.W*float32(nowSec-ovStart)/float32(ovSpan)
-			pc.Fill(ui.Rect{X: nx - 1, Y: rect.Y + 1, W: 2, H: rect.H - 2}, Col(t.blue), 1)
-		}
-		// 当前视口高亮选框
-		vx0 := clampF32(float32(winStart-ovStart)/float32(ovSpan), 0, 1)
-		vx1 := clampF32(float32(winEnd-ovStart)/float32(ovSpan), 0, 1)
-		vw := max(float32(12), (vx1-vx0)*rect.W)
-		vx := min(rect.X+rect.W-vw, rect.X+vx0*rect.W)
-		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: vw, H: rect.H - 2}, AlphaCol(t.blue, 0.18), 4)
-		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: vw, H: 2}, AlphaCol(t.blue, 0.78), 1)
-		pc.Fill(ui.Rect{X: vx, Y: rect.Y + rect.H - 2, W: vw, H: 1}, AlphaCol(t.blue, 0.45), 0)
-		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: 1, H: rect.H - 2}, AlphaCol(t.blue, 0.55), 0)
-		pc.Fill(ui.Rect{X: vx + vw - 1, Y: rect.Y + 1, W: 1, H: rect.H - 2}, AlphaCol(t.blue, 0.55), 0)
-	})
-	ovSeek := func(localX float32) {
-		frac := clampF64(float64(localX)/float64(max(float32(1), ovBarW)), 0, 1)
-		targetCenter := ovStart + int64(frac*float64(ovSpan))
-		targetStart := targetCenter - spanSec/2
-		a.quotaOffsetSec60 = quotaClampOffset60(targetStart - (nowSec - pastSec))
-		a.requestRebuild()
-	}
-	ovBar.OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 {
-				a.quotaOvDrag60 = true
-				ovSeek(ev.X)
+			trackCount++
+			mLabel := stateString(m, "额度", "label")
+			shortLabel := quotaShortMetricLabel60(mLabel)
+			if rem < lowestRem {
+				lowestRem = rem
+				lowestLabel = provName + " · " + shortLabel
 			}
-		case ui.PointerMove:
-			if a.quotaOvDrag60 {
-				ovSeek(ev.X)
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			a.quotaOvDrag60 = false
-		}
-	})
-	rule60(t, x, y+overviewH, w)
-
-	// 轨道表头 + 时间刻度尺
-	rulerY := y + overviewH
-	label60("额度轨道", x+16, rulerY+7, 11.5, t.muted, 600, leftColW-80)
-	rightLabel60(time.Now().Format("UTC-07:00"), x+leftColW-76, rulerY+7, 64, 10.5, t.muted, false)
-	trackX := x + leftColW
-	trackW := w - leftColW
-	ui.Box().Style(style.Position(style.Absolute), style.Left(trackX), style.Top(rulerY), style.Width(1), style.Height(totalH-overviewH), style.Background(AlphaCol(t.text, 0.08))).IgnoreInput(true)
-	const gridCols = 6
-	for i := 0; i < gridCols; i++ {
-		ts := winStart + spanSec*int64(i)/int64(gridCols)
-		lbl := time.Unix(ts, 0).Format("15:04")
-		if a.quotaSpan60 == 1 {
-			lbl = time.Unix(ts, 0).Format("01/02 15:04")
-		} else if a.quotaSpan60 >= 2 {
-			lbl = time.Unix(ts, 0).Format("01/02 15h")
-		}
-		gx := trackX + trackW*float32(i)/float32(gridCols)
-		label60(lbl, gx+6, rulerY+8, 10.5, t.muted, 400, trackW/float32(gridCols)-8).Style(style.Overflow(style.Clip))
-	}
-	rule60(t, x, rulerY+rulerH, w)
-
-	// 绑定整个右侧时间轴轨道区的水平拖拽平移交互
-	bindTrackDrag := func(el ui.Element) {
-		el.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					a.quotaDragActive60 = true
-					a.quotaDragStartX60 = ev.Window.X
-					a.quotaDragBaseOff60 = a.quotaOffsetSec60
+			if rf, okR := stateFloat(m, "resetAt"); okR {
+				rt := int64(rf)
+				if rt > nowSec && (nextResetAt == 0 || rt < nextResetAt) {
+					nextResetAt = rt
+					nextResetLabel = provName + " · " + quotaFormatResetShort60(rt, nowSec)
 				}
-			case ui.PointerMove:
-				if a.quotaDragActive60 {
-					dx := ev.Window.X - a.quotaDragStartX60
-					deltaSec := -int64(float64(dx) / float64(max(float32(1), trackW)) * float64(spanSec))
-					nextOff := quotaClampOffset60(a.quotaDragBaseOff60 + deltaSec)
-					if nextOff != a.quotaOffsetSec60 {
-						a.quotaOffsetSec60 = nextOff
-						a.requestRebuild()
-					}
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				a.quotaDragActive60 = false
 			}
-		})
+			for _, hp := range history {
+				if hp.provider == provider && hp.label == mLabel && hp.at >= winStart && hp.at <= winEnd {
+					sampleCount++
+				}
+			}
+		}
 	}
 
-	curY := rulerY + rulerH
+	// 2. 顶部 3 联 KPI 摘要卡
+	cursor := y
+	const kpiH float32 = 82
+	cols := 3
+	if w < 640 {
+		cols = 1
+	}
+	kpiW := (w - gap*float32(cols-1)) / float32(cols)
+
+	resetVal := "暂无重置计划"
+	resetSub := "当前来源未提供重置时间"
+	resetTone := t.blue
+	if nextResetAt > nowSec {
+		resetVal = quotaFormatResetCountdown60(nextResetAt, nowSec)
+		resetSub = nextResetLabel + " 重置"
+	}
+
+	lowVal := "—"
+	lowSub := "等待读取剩余额度"
+	lowTone := t.green
+	if lowestRem <= 100 {
+		lowVal = fmt.Sprintf("%.0f%%", lowestRem)
+		lowSub = lowestLabel
+		if lowestRem <= 15 {
+			lowTone = t.red
+		} else if lowestRem <= 35 {
+			lowTone = t.orange
+		}
+	}
+
+	sampleVal := fmt.Sprintf("%d 条轨道", trackCount)
+	sampleSub := fmt.Sprintf("%s 共记录 %d 个采样点", quotaSpanLabel60(a.quotaSpan60), sampleCount)
+
+	kpis := [3]struct {
+		icon, title, val, sub string
+		tone                  uint32
+	}{
+		{"timer", "最近即将重置", resetVal, resetSub, resetTone},
+		{"gauge", "当前最低余量", lowVal, lowSub, lowTone},
+		{"bolt", "趋势采样概览", sampleVal, sampleSub, t.focus},
+	}
+	for i, kpi := range kpis {
+		kx := x + float32(i%cols)*(kpiW+gap)
+		ky := cursor + float32(i/cols)*(kpiH+gap)
+		card60(t, kx, ky, kpiW, kpiH, themes.RadiusCard60)
+		iconTile60(t, kpi.icon, kx+14, ky+22, 38, kpi.tone)
+		label60(kpi.title, kx+64, ky+11, 11.5, t.secondary, 500, kpiW-78).Style(style.Overflow(style.Clip))
+		heading60(kpi.val, kx+64, ky+29, 18, boolColor(i == 1 && lowestRem <= 35, kpi.tone, t.text), kpiW-78)
+		label60(kpi.sub, kx+64, ky+56, 11.5, t.muted, 400, kpiW-78).Style(style.Overflow(style.Clip))
+	}
+	cursor += float32((3+cols-1)/cols) * (kpiH + gap)
+
+	// 3. 每个 AI 服务商一张大画幅「平滑面积折线趋势 + 重置倒计时」卡片
 	for rIdx, r := range readings {
 		provider := stateString(r, "", "provider")
 		name := stateString(r, "AI 来源", "name")
 		plan := stateString(r, "", "plan")
-		accent := quotaProviderAccent60(t, provider)
-
-		// 服务商分组行
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(curY), style.Width(w), style.Height(groupHeadH), style.Background(AlphaCol(t.text, 0.025))).IgnoreInput(true)
-		quotaLogo(t.dark, x+16, curY+10, 20, provider)
-		heading60(name, x+44, curY+11, 13.5, t.text, 120)
-		if plan != "" {
-			pw := min(float32(120), badgeWidth60(plan))
-			chip60(t, plan, x+44+min(float32(106), textWidth60(name, 13.5)+10), curY+10, pw, 20, accent, false)
-		}
-		rule60(t, x, curY+groupHeadH-1, w)
-		curY += groupHeadH
-
+		baseAccent := quotaProviderAccent60(t, provider)
 		metrics, _ := r["metrics"].([]any)
+		var series []quotaMetricSeries60
 		for mIdx, item := range metrics {
 			m, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			mLabel := stateString(m, "额度", "label")
-			shortLabel := quotaShortMetricLabel60(mLabel)
-			mVal := stateString(m, "—", "value")
 			rem, hasRem := stateFloat(m, "remaining")
+			if !hasRem {
+				continue
+			}
+			mLabel := stateString(m, "额度", "label")
 			resetF, _ := stateFloat(m, "resetAt")
-			resetAt := int64(resetF)
-
-			// 左侧轨道信息槽（含比例填充底色 + 精简名 + 精确重置时间）
-			if hasRem {
-				fillW := (leftColW - 12) * float32(clampF64(rem/100.0, 0, 1))
-				if fillW > 2 {
-					ui.Box().Style(style.Position(style.Absolute), style.Left(x+6), style.Top(curY+5), style.Width(fillW), style.Height(trackRowH-10), style.Radius(6), style.Background(AlphaCol(accent, 0.14))).IgnoreInput(true)
-				}
+			acc := quotaSeriesPalette60[mIdx%len(quotaSeriesPalette60)]
+			if mIdx == 0 {
+				acc = baseAccent
 			}
-			label60(shortLabel, x+16, curY+9, 12.5, t.text, 600, leftColW-82).Style(style.Overflow(style.Clip))
-			if cd := quotaFormatResetCountdown60(resetAt, nowSec); cd != "" {
-				rightLabel60(cd, x+leftColW-76, curY+10, 66, 11, t.secondary, false)
-			}
-			subVal := mVal
-			if hasRem {
-				subVal = fmt.Sprintf("剩余 %.1f%%", rem)
-			}
-			if resetShort := quotaFormatResetShort60(resetAt, nowSec); resetShort != "" {
-				subVal += " · " + resetShort + " 重置"
-			}
-			valCol := t.secondary
-			if hasRem && rem <= 15 {
-				valCol = t.red
-			} else if hasRem && rem <= 35 {
-				valCol = t.orange
-			}
-			label60(subVal, x+16, curY+32, 11.5, valCol, 500, leftColW-26).Style(style.Overflow(style.Clip))
-
-			// 右侧可拖动时间轴画布（网格 + 历史折线 + 当前时刻线 + 未来自动重置虚线）
-			pts := make([]quotaTimelinePoint, 0, 8)
+			pts := make([]quotaTimelinePoint, 0, 16)
 			for _, hp := range history {
-				if hp.provider == provider && hp.label == mLabel && hp.at >= winStart && hp.at <= min(nowSec, winEnd) {
+				if hp.provider == provider && hp.label == mLabel && hp.at >= winStart && hp.at <= winEnd {
 					pts = append(pts, hp)
 				}
 			}
-			rowAccent := accent
-			rowRem := rem
-			rowHasRem := hasRem
-			rowReset := resetAt
-			canvasBox := ui.ButtonBase().Key(fmt.Sprintf("quota-track-%d-%d", rIdx, mIdx)).Style(
-				style.Position(style.Absolute), style.Left(trackX), style.Top(curY), style.Width(trackW), style.Height(trackRowH),
-				style.Overflow(style.Clip), style.Cursor(style.CursorGrab),
-				style.Background(style.Transparent), style.BorderWidth(0),
-			).Label("左右拖动时间轴轨道")
-			bindTrackDrag(canvasBox)
-			canvasBox.Draw(func(pc *ui.Painter, rect ui.Rect) {
-				for i := 1; i < gridCols; i++ {
-					gx := rect.X + rect.W*float32(i)/float32(gridCols)
-					pc.Fill(ui.Rect{X: gx, Y: rect.Y, W: 1, H: rect.H}, AlphaCol(t.text, 0.05), 0)
-				}
-				pc.Fill(ui.Rect{X: rect.X, Y: rect.Y + 8, W: rect.W, H: 1}, AlphaCol(t.text, 0.04), 0)
-
-				// 当前时刻竖线（当 now 在当前视口内时绘制）
-				nowInView := nowSec >= winStart && nowSec <= winEnd
-				nowX := rect.X + rect.W*float32(nowSec-winStart)/float32(spanSec)
-				if nowInView {
-					pc.Fill(ui.Rect{X: nowX, Y: rect.Y, W: 1, H: rect.H}, AlphaCol(t.text, 0.24), 0)
-				}
-
-				// 余量折线与当前实心圆点
-				if rowHasRem {
-					yOf := func(pct float64) float32 {
-						return rect.Y + 9 + (rect.H-18)*float32(1.0-clampF64(pct/100.0, 0, 1))
-					}
-					if len(pts) >= 2 {
-						var path ui.Path
-						for i, pt := range pts {
-							px := rect.X + rect.W*float32(pt.at-winStart)/float32(spanSec)
-							py := yOf(pt.remaining)
-							if i == 0 {
-								path.MoveTo(px, py)
-							} else {
-								path.LineTo(px, py)
-							}
-						}
-						if nowInView {
-							path.LineTo(nowX, yOf(rowRem))
-						}
-						pc.StrokePath(&path, 2.0, Col(rowAccent))
-					} else if nowInView {
-						var path ui.Path
-						curYPos := yOf(rowRem)
-						path.MoveTo(max(rect.X+4, nowX-56), curYPos)
-						path.LineTo(nowX, curYPos)
-						pc.StrokePath(&path, 2.0, Col(rowAccent))
-					}
-					if nowInView {
-						curYPos := yOf(rowRem)
-						pc.Fill(ui.Rect{X: nowX - 3.5, Y: curYPos - 3.5, W: 7, H: 7}, Col(rowAccent), 3.5)
-					}
-				}
-
-				// 未来自动重置竖向虚线与底部圆点标尺
-				if rowReset > 0 && rowReset >= winStart && rowReset <= winEnd {
-					rx := rect.X + rect.W*float32(rowReset-winStart)/float32(spanSec)
-					for dy := float32(6); dy < rect.H-8; dy += 7 {
-						pc.Fill(ui.Rect{X: rx - 0.7, Y: rect.Y + dy, W: 1.5, H: 4}, AlphaCol(rowAccent, 0.85), 0.7)
-					}
-					pc.Fill(ui.Rect{X: rx - 3, Y: rect.Y + rect.H - 8, W: 6, H: 6}, Col(rowAccent), 3)
-					// 若重置后预期回满 100%，向右画一条浅虚线提示重置后满额
-					if rx+8 < rect.X+rect.W {
-						for dx := rx + 6; dx < min(rect.X+rect.W-4, rx+48); dx += 8 {
-							pc.Fill(ui.Rect{X: dx, Y: rect.Y + 9, W: 4, H: 1.5}, AlphaCol(rowAccent, 0.35), 0.7)
-						}
-					}
-				}
+			series = append(series, quotaMetricSeries60{
+				rawLabel:   mLabel,
+				shortLabel: quotaShortMetricLabel60(mLabel),
+				remaining:  clampF64(rem, 0, 100),
+				resetAt:    int64(resetF),
+				accent:     acc,
+				points:     pts,
 			})
+		}
+		if len(series) == 0 {
+			continue
+		}
+		cursor = a.quotaProviderTrendCard60(t, rIdx, provider, name, plan, baseAccent, series, winStart, winEnd, nowSec, x, cursor, w) + gap
+	}
+	return cursor
+}
 
-			// 重置时刻醒目标注（视口内贴线标注具体时间；视口外在左/右侧提供一键跳转定位胶囊）
-			if rowReset > 0 {
-				resetShort := quotaFormatResetShort60(rowReset, nowSec)
-				if rowReset >= winStart && rowReset <= winEnd {
-					rx := trackX + trackW*float32(rowReset-winStart)/float32(spanSec)
-					tagTxt := resetShort + " 重置"
-					tagW := min(float32(200), textWidth60(tagTxt, 12)+14)
-					tagX := rx + 6
-					if tagX+tagW > trackX+trackW-44 {
-						tagX = max(trackX+4, rx-tagW-6)
+func (a *App) quotaProviderTrendCard60(
+	t *tokens60,
+	rIdx int,
+	provider, name, plan string,
+	baseAccent uint32,
+	series []quotaMetricSeries60,
+	winStart, winEnd, nowSec int64,
+	x, y, w float32,
+) float32 {
+	const (
+		pad       float32 = themes.CardPad60
+		headH     float32 = 52
+		chartH    float32 = 188
+		rowH      float32 = 46
+		footPad   float32 = 10
+		yAxisW    float32 = 42
+		xAxisH    float32 = 24
+		chartPadR float32 = 14
+		chartPadT float32 = 16
+	)
+
+	// 汇总有明确重置时间的轨道，用于绘制「未来重置排期时间轴」
+	type resetMilestone struct {
+		label   string
+		resetAt int64
+		accent  uint32
+	}
+	var milestones []resetMilestone
+	var maxResetAt int64
+	for _, sr := range series {
+		if sr.resetAt > nowSec {
+			milestones = append(milestones, resetMilestone{sr.shortLabel, sr.resetAt, sr.accent})
+			if sr.resetAt > maxResetAt {
+				maxResetAt = sr.resetAt
+			}
+		}
+	}
+	resetRailH := float32(0)
+	if len(milestones) > 0 {
+		resetRailH = 62
+	}
+
+	totalH := headH + chartH + 10 + resetRailH + float32(len(series))*rowH + footPad
+	card60(t, x, y, w, totalH, themes.RadiusCard60)
+
+	// 卡片头部：服务商 Logo + 名称 + Plan 徽章 + 右侧曲线图例
+	quotaLogo(t.dark, x+pad, y+14, 24, provider)
+	heading60(name, x+pad+34, y+16, 15, t.text, 160)
+	if plan != "" {
+		px := x + pad + 34 + min(float32(130), textWidth60(name, 15)+10)
+		chip60(t, plan, px, y+15, min(float32(110), badgeWidth60(plan)), 22, baseAccent, false)
+	}
+	lx := x + w - pad
+	for i := len(series) - 1; i >= 0; i-- {
+		sr := series[i]
+		txt := fmt.Sprintf("%s %.0f%%", sr.shortLabel, sr.remaining)
+		tw := textWidth60(txt, 11.5) + 16
+		if lx-tw < x+pad+230 {
+			break
+		}
+		lx -= tw
+		ui.Box().Style(style.Position(style.Absolute), style.Left(lx), style.Top(y+22), style.Width(8), style.Height(8), style.Radius(4), style.Background(Col(sr.accent))).IgnoreInput(true)
+		label60(txt, lx+12, y+18, 11.5, t.secondary, 500, tw-12).IgnoreInput(true)
+		lx -= 12
+	}
+	rule60(t, x+pad, y+headH-1, w-2*pad)
+
+	// 智能自适应时间轴：当所选窗口内实际采样跨度远短于窗口（如刚启动几分钟内看 24 小时），
+	// 自动平滑聚焦到真实活跃时间段，绝不把所有点挤在最右端形成 98% 留白的“竖棍”。
+	fullSpan := max(int64(60), winEnd-winStart)
+	var earliestAt int64
+	hasCurve := false
+	for _, sr := range series {
+		if len(sr.points) >= 2 {
+			hasCurve = true
+		}
+		for _, pt := range sr.points {
+			if earliestAt == 0 || pt.at < earliestAt {
+				earliestAt = pt.at
+			}
+		}
+	}
+	effStart := winStart
+	autoZoomed := false
+	if earliestAt > winStart && earliestAt <= winEnd {
+		observed := max(int64(0), winEnd-earliestAt)
+		if observed < fullSpan/3 {
+			// 自动取舒适刻度（至少 10 分钟，并预留约 25% 左侧观察余量）
+			zoomSpan := max(int64(600), observed*5/4+120)
+			if zoomSpan < fullSpan {
+				effStart = winEnd - zoomSpan
+				autoZoomed = true
+			}
+		}
+	}
+	effSpan := max(int64(60), winEnd-effStart)
+
+	chartX := x + pad
+	chartY := y + headH + 8
+	chartW := w - 2*pad
+	plotX := chartX + yAxisW
+	plotY := chartY + chartPadT
+	plotW := max(120, chartW-yAxisW-chartPadR)
+	plotH := chartH - chartPadT - xAxisH
+
+	// 左侧 Y 轴刻度（100% / 50% / 0%）
+	for _, tick := range []struct {
+		label string
+		frac  float32
+	}{{"100%", 0}, {"50%", 0.5}, {"0%", 1}} {
+		ty := plotY + plotH*tick.frac
+		rightLabel60(tick.label, chartX, ty-7, yAxisW-8, 10.5, t.muted, false).IgnoreInput(true)
+	}
+
+	// 底部 X 轴自适应时间刻度（5 个均匀时间点）
+	const xTicks = 5
+	for i := 0; i < xTicks; i++ {
+		frac := float32(i) / float32(xTicks-1)
+		ts := effStart + int64(float64(effSpan)*float64(frac))
+		var lbl string
+		switch {
+		case i == xTicks-1:
+			lbl = "现在"
+		case effSpan > 48*3600:
+			lbl = time.Unix(ts, 0).Format("01/02")
+		default:
+			lbl = time.Unix(ts, 0).Format("15:04")
+		}
+		tx := plotX + plotW*frac
+		tw := float32(52)
+		if i == 0 {
+			label60(lbl, tx, plotY+plotH+6, 10.5, t.muted, 400, tw).IgnoreInput(true)
+		} else if i == xTicks-1 {
+			rightLabel60(lbl, tx-tw, plotY+plotH+6, tw, 10.5, t.blue, true).IgnoreInput(true)
+		} else {
+			centered60(lbl, tx-tw/2, plotY+plotH+6, tw, 16, 10.5, t.muted, 400).IgnoreInput(true)
+		}
+	}
+
+	// 矢量绘制平滑阶梯/折线 + 柔和面积填充 + 首次采样前水平基线延展 + 采样节点
+	seriesCopy := append([]quotaMetricSeries60(nil), series...)
+	dark := t.dark
+	textCol := t.text
+	redCol := t.red
+	ui.Box().Key(fmt.Sprintf("quota-chart-%d", rIdx)).Style(
+		style.Position(style.Absolute), style.Left(plotX), style.Top(plotY), style.Width(plotW), style.Height(plotH),
+	).IgnoreInput(true).Draw(func(pc *ui.Painter, rect ui.Rect) {
+		gridAlpha := 0.06
+		if dark {
+			gridAlpha = 0.09
+		}
+		for _, frac := range []float32{0, 0.5, 1} {
+			gy := rect.Y + rect.H*frac
+			pc.Fill(ui.Rect{X: rect.X, Y: gy, W: rect.W, H: 1}, AlphaCol(textCol, gridAlpha), 0)
+		}
+		warnY := rect.Y + rect.H*0.80
+		for dx := float32(0); dx < rect.W; dx += 8 {
+			pc.Fill(ui.Rect{X: rect.X + dx, Y: warnY, W: 4, H: 1}, AlphaCol(redCol, 0.22), 0)
+		}
+		for i := 1; i < xTicks-1; i++ {
+			gx := rect.X + rect.W*float32(i)/float32(xTicks-1)
+			pc.Fill(ui.Rect{X: gx, Y: rect.Y, W: 1, H: rect.H}, AlphaCol(textCol, gridAlpha*0.75), 0)
+		}
+
+		yOf := func(pct float64) float32 {
+			return rect.Y + rect.H*float32(1.0-clampF64(pct/100.0, 0, 1))
+		}
+		xOf := func(ts int64) float32 {
+			frac := clampF64(float64(ts-effStart)/float64(effSpan), 0, 1)
+			return rect.X + rect.W*float32(frac)
+		}
+
+		for _, sr := range seriesCopy {
+			col := Col(sr.accent)
+			curY := yOf(sr.remaining)
+			endX := rect.X + rect.W
+
+			// 若采样时间跨度足够（>= 2 点且首尾水平距离 >= 10px），绘制真实折线 + 面积 + 首点前参考基线
+			if len(sr.points) >= 2 && (endX-xOf(sr.points[0].at)) >= 10 {
+				firstX := xOf(sr.points[0].at)
+				firstY := yOf(sr.points[0].remaining)
+				// 首次采样之前的柔和参考虚线，让整个横向画幅有连贯视觉锚点
+				if firstX > rect.X+6 {
+					for dx := rect.X; dx < firstX-4; dx += 8 {
+						pc.Fill(ui.Rect{X: dx, Y: firstY - 0.75, W: 4, H: 1.5}, AlphaCol(sr.accent, 0.28), 0.75)
 					}
-					ui.Box().Style(
-						style.Position(style.Absolute), style.Left(tagX), style.Top(curY+18), style.Width(tagW), style.Height(20),
-						style.Radius(5), style.Background(AlphaCol(rowAccent, 0.14)),
-						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
-					).IgnoreInput(true).Children(func() {
-						label60(tagTxt, 7, 2.5, 10.5, t.text, 600, tagW-10).IgnoreInput(true)
-					})
-				} else if rowReset > winEnd {
-					tagTxt := resetShort + " 重置 →"
-					tagW := min(float32(220), textWidth60(tagTxt, 12)+22)
-					targetReset := rowReset
-					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-r-%d-%d", rIdx, mIdx)).Style(
-						style.Position(style.Absolute), style.Left(trackX+trackW-tagW-8), style.Top(curY+29), style.Width(tagW), style.Height(22),
-						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
-						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
-						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
-					).Label("跳转到重置时间 " + resetShort)
-					jumpBtn.OnClick(func() {
-						// 将目标重置时间定位在视口 68% 处，直接看到完整重置虚线
-						desiredStart := targetReset - int64(float64(spanSec)*0.68)
-						a.quotaOffsetSec60 = quotaClampOffset60(desiredStart - (nowSec - pastSec))
-						a.requestRebuild()
-					})
-					jumpBtn.Children(func() {
-						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
-					})
-				} else if rowReset < winStart {
-					tagTxt := "← " + resetShort
-					tagW := min(float32(220), textWidth60(tagTxt, 12)+22)
-					targetReset := rowReset
-					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-l-%d-%d", rIdx, mIdx)).Style(
-						style.Position(style.Absolute), style.Left(trackX+8), style.Top(curY+29), style.Width(tagW), style.Height(22),
-						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
-						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
-						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
-					).Label("跳回重置时间 " + resetShort)
-					jumpBtn.OnClick(func() {
-						desiredStart := targetReset - int64(float64(spanSec)*0.50)
-						a.quotaOffsetSec60 = quotaClampOffset60(desiredStart - (nowSec - pastSec))
-						a.requestRebuild()
-					})
-					jumpBtn.Children(func() {
-						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
-					})
+				}
+				var linePath, areaPath ui.Path
+				linePath.MoveTo(firstX, firstY)
+				areaPath.MoveTo(firstX, rect.Y+rect.H)
+				areaPath.LineTo(firstX, firstY)
+				for _, pt := range sr.points[1:] {
+					px, py := xOf(pt.at), yOf(pt.remaining)
+					linePath.LineTo(px, py)
+					areaPath.LineTo(px, py)
+				}
+				linePath.LineTo(endX, curY)
+				areaPath.LineTo(endX, curY)
+				areaPath.LineTo(endX, rect.Y+rect.H)
+				areaPath.Close()
+
+				pc.FillPath(&areaPath, AlphaCol(sr.accent, boolFloat(dark, 0.16, 0.11)))
+				pc.StrokePath(&linePath, 2.2, col)
+
+				// 轻量采样节点标记（避免过密，最多抽样显示 8 个点）
+				step := max(1, len(sr.points)/8)
+				for i := 0; i < len(sr.points); i += step {
+					px, py := xOf(sr.points[i].at), yOf(sr.points[i].remaining)
+					pc.Fill(ui.Rect{X: px - 2.5, Y: py - 2.5, W: 5, H: 5}, col, 2.5)
+				}
+			} else {
+				// 刚启动或采样跨度极短时：绘制清晰的全宽当前余量基线 + 柔和淡面积，直观呈现当前余量水位
+				var baseArea ui.Path
+				baseArea.MoveTo(rect.X, rect.Y+rect.H)
+				baseArea.LineTo(rect.X, curY)
+				baseArea.LineTo(endX, curY)
+				baseArea.LineTo(endX, rect.Y+rect.H)
+				baseArea.Close()
+				pc.FillPath(&baseArea, AlphaCol(sr.accent, boolFloat(dark, 0.08, 0.05)))
+				for dx := float32(0); dx < rect.W-6; dx += 9 {
+					pc.Fill(ui.Rect{X: rect.X + dx, Y: curY - 0.9, W: 5, H: 1.8}, AlphaCol(sr.accent, 0.55), 0.9)
 				}
 			}
-
-			rule60(t, x, curY+trackRowH-1, w)
-			curY += trackRowH
+			// 右端「现在」光点
+			pc.Fill(ui.Rect{X: endX - 6.5, Y: curY - 6.5, W: 13, H: 13}, AlphaCol(sr.accent, 0.22), 6.5)
+			pc.Fill(ui.Rect{X: endX - 3.5, Y: curY - 3.5, W: 7, H: 7}, col, 3.5)
 		}
+	})
+
+	// 右上角轻量状态胶囊（告知自动聚焦窗口或持续采样提示）
+	var chartHint string
+	if autoZoomed {
+		mins := max(1, int(effSpan/60))
+		if mins >= 60 {
+			chartHint = fmt.Sprintf("自动聚焦近 %d 小时 · 随采样展开", mins/60)
+		} else {
+			chartHint = fmt.Sprintf("自动聚焦近 %d 分钟 · 随采样展开", mins)
+		}
+	} else if !hasCurve {
+		chartHint = "实时水位基线 · 持续采样绘制曲线"
+	}
+	if chartHint != "" {
+		hw := textWidth60(chartHint, 11) + 18
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(plotX+plotW-hw-4), style.Top(plotY+4), style.Width(hw), style.Height(22),
+			style.Radius(11), style.Background(Col(t.inset)),
+		).IgnoreInput(true).Children(func() {
+			centered60(chartHint, 0, 0, hw, 22, 11, t.secondary, 500).IgnoreInput(true)
+		})
+	}
+
+	// 未来重置排期时间轴（从「现在」向右展开至最远重置时刻，一眼看清各模型何时刷新额度）
+	rowsY := chartY + chartH + 4
+	if len(milestones) > 0 {
+		railCardY := rowsY
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(x+pad), style.Top(railCardY), style.Width(w-2*pad), style.Height(52),
+			style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)),
+		).IgnoreInput(true)
+		label60("重置排期", x+pad+12, railCardY+17, 11.5, t.secondary, 600, 62).IgnoreInput(true)
+
+		trackX := x + pad + 78
+		trackW := max(float32(120), w-2*pad-98)
+		trackMidY := railCardY + 26
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(trackX), style.Top(trackMidY-1.5), style.Width(trackW), style.Height(3),
+			style.Radius(1.5), style.Background(Col(t.control)),
+		).IgnoreInput(true)
+		// 起点「现在」锚点
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(trackX-4), style.Top(trackMidY-4), style.Width(8), style.Height(8),
+			style.Radius(4), style.Background(Col(t.blue)),
+		).IgnoreInput(true)
+		label60("现在", trackX-4, railCardY+33, 10, t.blue, 600, 32).IgnoreInput(true)
+
+		spanFuture := max(int64(3600), maxResetAt-nowSec)
+		for idx, ms := range milestones {
+			frac := clampF64(float64(ms.resetAt-nowSec)/float64(spanFuture), 0.14, 0.96)
+			px := trackX + trackW*float32(frac)
+			// 竖直刻度针 + 彩色圆点
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(px-1), style.Top(trackMidY-9), style.Width(2), style.Height(18),
+				style.Radius(1), style.Background(AlphaCol(ms.accent, 0.45)),
+			).IgnoreInput(true)
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(px-4.5), style.Top(trackMidY-4.5), style.Width(9), style.Height(9),
+				style.Radius(4.5), style.Background(Col(ms.accent)),
+			).IgnoreInput(true)
+			tag := quotaShortPinLabel60(ms.label) + " " + quotaFormatResetCountdown60(ms.resetAt, nowSec)
+			tw := min(float32(148), textWidth60(tag, 10.5)+8)
+			lxTag := clampF32(px-tw*0.5, trackX+28, trackX+trackW-tw)
+			lyTag := railCardY + 5
+			if idx%2 == 1 {
+				lyTag = railCardY + 33
+			}
+			centered60(tag, lxTag, lyTag, tw, 15, 10.5, ms.accent, 600).IgnoreInput(true)
+		}
+		rowsY += resetRailH
+	}
+
+	// 底部各轨道余量进度条与重置倒计时排期
+	for i, sr := range series {
+		ry := rowsY + float32(i)*rowH
+		rule60(t, x+pad, ry, w-2*pad)
+
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+pad), style.Top(ry+19), style.Width(8), style.Height(8), style.Radius(4), style.Background(Col(sr.accent))).IgnoreInput(true)
+		nameW := min(float32(180), w*0.26)
+		label60(sr.shortLabel, x+pad+16, ry+14, 13, t.text, 500, nameW-16).Style(style.Overflow(style.Clip))
+
+		resetTxt := "无固定重置周期"
+		if sr.resetAt > nowSec {
+			resetTxt = fmt.Sprintf("%s 重置 · 剩 %s", quotaFormatResetShort60(sr.resetAt, nowSec), quotaFormatResetCountdown60(sr.resetAt, nowSec))
+		}
+		resetW := min(float32(228), w*0.32)
+		rightLabel60(resetTxt, x+w-pad-resetW, ry+15, resetW, 12, t.secondary, false)
+
+		pctW := float32(46)
+		barX := x + pad + nameW + 12
+		barRight := x + w - pad - resetW - 14 - pctW
+		barW := max(float32(60), barRight-barX)
+		barCol := sr.accent
+		if sr.remaining <= 15 {
+			barCol = t.red
+		} else if sr.remaining <= 35 {
+			barCol = t.orange
+		}
+		ui.Box().Style(style.Position(style.Absolute), style.Left(barX), style.Top(ry+19), style.Width(barW), style.Height(8), style.Radius(4), style.Background(Col(t.control))).IgnoreInput(true)
+		fillW := max(float32(6), barW*float32(sr.remaining/100.0))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(barX), style.Top(ry+19), style.Width(fillW), style.Height(8), style.Radius(4), style.Background(Col(barCol))).IgnoreInput(true)
+		rightLabel60(fmt.Sprintf("%.0f%%", sr.remaining), barX+barW+6, ry+14, pctW-6, 13, boolColor(sr.remaining <= 35, barCol, t.text), true)
 	}
 
 	return y + totalH

@@ -46,14 +46,6 @@ type Palette struct {
 	BackgroundProminent themes.Scheme // placeholder for per-card variants
 }
 
-// stateAlpha is the panel hairline stroke alpha (light 0.075 / dark 0.045).
-func (p *Palette) stateAlpha() float64 {
-	if p.Dark {
-		return 0.045
-	}
-	return 0.075
-}
-
 func mix(a, b uint32, t float64) uint32 {
 	c := func(n uint32, v uint32) float64 { return float64((v >> n) & 255) }
 	ch := func(n uint32) float64 { return c(n, a) + (c(n, b)-c(n, a))*t }
@@ -185,6 +177,3 @@ func fallbackScheme(dark bool) themes.Scheme {
 		Outline: 0xdedede, OutlineVariant: 0xe4e4e4, Error: 0xf04438,
 	}
 }
-
-// The overlay menu never reserves a permanent sidebar column.
-func (a *App) sidebarWidth(_ float32) float32 { return 0 }

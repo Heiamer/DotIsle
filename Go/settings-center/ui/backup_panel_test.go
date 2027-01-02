@@ -243,7 +243,6 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		layoutLoaded:          true,
 		startupSettingsLoaded: true,
 	}
-	a.overview.loaded = true
 	a.islandDraft.loaded = true
 
 	done := make(chan struct{}, 4)
@@ -292,7 +291,7 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		t.Fatalf("expected in-memory prefs hot-reloaded after import, got dark=%v monet=%v theme=%q",
 			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
 	}
-	if a.overview.loaded || !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+	if !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
 		t.Fatal("expected cached local store flags to reset after import hot-reload")
 	}
 	if !a.layout.DisabledModules["mail"] {
@@ -314,7 +313,6 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 	}
 
 	// 2. confirmFactoryReset 成功后必须立即从磁盘热重载 preferences.json，后续 savePrefs 不回写旧内存
-	a.overview.loaded = true
 	a.layoutLoaded = true
 	a.islandDraft.loaded = true
 	a.startupSettingsLoaded = true
@@ -346,7 +344,7 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		t.Fatalf("expected in-memory prefs reloaded to defaults after factory reset, got dark=%v monet=%v theme=%q",
 			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
 	}
-	if a.overview.loaded || !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+	if !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
 		t.Fatal("expected cached local store flags to reset after factory reset reload")
 	}
 	if a.layout.DisabledModules["mail"] {

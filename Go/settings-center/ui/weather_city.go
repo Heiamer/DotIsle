@@ -55,7 +55,6 @@ func (a *App) EndCenterVisit() {
 	a.cancelGestureTutorial()
 	a.signaturePending = false
 	a.signatureStart = time.Time{}
-	a.cancelOverviewGesture()
 }
 
 func (a *App) configuredWeatherCity() string {
@@ -82,7 +81,7 @@ func (a *App) configuredWeatherCity() string {
 }
 
 func (a *App) maybePromptCity() {
-	if a.Shell60 && a.Page != PageIsland60 && a.Page != PageFocus60 {
+	if a.Page != PageIsland60 && a.Page != PageFocus60 {
 		return
 	}
 	if !a.EnableCityPrompt || !a.centerVisible || !a.Connected || a.cityPromptAsked || a.cityPrompt != nil || a.mailOpen {
@@ -94,7 +93,7 @@ func (a *App) maybePromptCity() {
 	if a.configuredWeatherCity() != "" || a.signaturePending || !a.signatureStart.IsZero() {
 		return
 	}
-	if a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.overviewEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil || a.paletteOpen || a.navigationOpen || a.overview.manage {
+	if a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil || a.paletteOpen {
 		return
 	}
 	a.cityPromptAsked = true

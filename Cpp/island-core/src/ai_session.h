@@ -217,6 +217,11 @@ public:
     void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
     /// 启动本机环回 127.0.0.1 HTTP Hook 服务（兼容 Claude Code 原生 type:"http" Hook，port=0 表示由系统分配临时端口）。
     bool startHttpHookServer(uint16_t port = 19876, std::string bearerToken = {});
+    /// 注册本机 HTTP Hook 额度推送回调（处理 POST /quota 与 POST /hook/quota）。
+    void setQuotaIngestHandler(std::function<size_t(std::string_view, int64_t)> handler) {
+        std::lock_guard lock(mutex_);
+        quotaIngestHandler_ = std::move(handler);
+    }
     /// 停止本机 HTTP Hook 服务。
     void stopHttpHookServer();
     /// 返回当前实际监听的本机 HTTP Hook 端口（未启动时返回 0）。
@@ -312,6 +317,7 @@ private:
     ProcessProbe processProbe_;
     WindowFocusCallback focusCallback_;
     ApprovalCallback approvalCallback_;
+    std::function<size_t(std::string_view, int64_t)> quotaIngestHandler_;
     std::vector<AiSession> sessions_;
     std::vector<std::pair<std::string, std::string>> resolvedApprovals_; // (sessionId, approvalKey)
     std::vector<std::tuple<std::string, std::string, int64_t>> feedbackCache_; // (sessionId, feedback, atSec)

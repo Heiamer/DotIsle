@@ -3,7 +3,6 @@ package ui
 import (
 	"dotisle/settings/island"
 	"dotisle/settings/themes"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -137,16 +136,8 @@ func (a *App) extensionEnabled(page int) bool {
 			return enabled
 		}
 		return !a.startupWidgetsOff
-	case PageHydration60:
-		if !a.Shell60 {
-			return a.reminderPluginEnabled60("hydration")
-		}
+	case PageHydration60, PageSedentary60:
 		return a.reminderPluginEnabled60("hydration") || a.reminderPluginEnabled60("sedentary")
-	case PageSedentary60:
-		if a.Shell60 {
-			return a.reminderPluginEnabled60("hydration") || a.reminderPluginEnabled60("sedentary")
-		}
-		return a.reminderPluginEnabled60("sedentary")
 	case PageShelf60:
 		return a.hubModuleEnabled("shelf")
 	case PageNotifications:
@@ -179,15 +170,11 @@ func (a *App) syncExtensionPages() {
 		a.quotaSearch60 = ""
 	}
 	if !a.extensionEnabled(PageWidgets) {
-		a.widgetEditor, a.overviewEditor = nil, nil
+		a.widgetEditor = nil
 		a.widgetExamples, a.widgetLibrary = nil, nil
 		a.widgetSizes = nil
-		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 		a.Scroll[PageWidgets] = *ui.NewScrollState()
 		a.contentH[PageWidgets] = 0
-		if !a.overview.widgetsDisabled {
-			a.overview = overviewState{}
-		}
 	}
 }
 
@@ -221,36 +208,10 @@ func (a *App) toggleExtension(id string, enabled bool) {
 
 func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
-	const pad, rowH = themes.CardPad60, themes.RowHeight56
-	if a.Shell60 {
-		card60(&t, x, y, w, rowH, themes.RadiusCard60)
-		y = generalAction60(&t, x, y, w, "功能开关", "额度、日历、邮箱、健康提醒与桌面组件在功能中心启停。", "前往功能中心", ButtonKindSecondary, true, func() {
-			a.navigate(PageModules60)
-		})
-		return a.extensionPluginRows(&t, x, y, w)
-	}
-	y = SectionHeader60(&t, "功能开关", "", x, y, w)
-	card60(&t, x, y, w, rowH*float32(len(extensions60)), themes.RadiusCard60)
-	for i, extension := range extensions60 {
-		rowY := y + float32(i)*rowH
-		if i > 0 {
-			rule60(&t, x+pad+30, rowY, w-2*pad-30)
-		}
-		icon60(extension.icon, x+pad, rowY+(rowH-20)/2, 20, t.blue)
-		enabled := a.extensionEnabled(extension.page)
-		available := a.Connected && !a.extensionPending[extension.id]
-		status := pluginChoice(enabled, "已启用", "已关闭")
-		detail := extension.detail
-		if a.extensionPending[extension.id] {
-			detail = "正在切换，请等待点屿确认。"
-		}
-		label60(extension.name, x+pad+30, rowY+7, themes.TypeBodyStrong60.Size, t.text, themes.TypeBodyStrong60.Weight, w-2*pad-88)
-		label60(detail, x+pad+30, rowY+28, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-2*pad-88).Style(s.Overflow(s.Clip)).Tooltip(detail)
-		toggle60(&t, x+w-pad-40, rowY+(rowH-24)/2, enabled, func() {
-			if available {
-				a.toggleExtension(extension.id, !enabled)
-			}
-		}).Label(extension.name + " · " + status).Disabled(!available)
-	}
-	return a.extensionPluginRows(&t, x, y+rowH*float32(len(extensions60)), w)
+	const rowH = themes.RowHeight56
+	card60(&t, x, y, w, rowH, themes.RadiusCard60)
+	y = generalAction60(&t, x, y, w, "功能开关", "额度、日历、邮箱、健康提醒与桌面组件在功能中心启停。", "前往功能中心", ButtonKindSecondary, true, func() {
+		a.navigate(PageModules60)
+	})
+	return a.extensionPluginRows(&t, x, y, w)
 }

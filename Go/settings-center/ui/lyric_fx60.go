@@ -4,23 +4,33 @@ import (
 	"math"
 	"time"
 
+	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type lyricLayers60 [4]bool
 
-var lyricLayerOptions60 = [...]struct{ key, title string }{
-	{"LyricEmojiEnabled", "Emoji"},
-	{"LyricSnowEnabled", "飘雪"},
-	{"LyricPetalsEnabled", "落樱"},
-	{"LyricStarsEnabled", "星芒"},
+var lyricLayerOptions60 = [...]struct {
+	key, title string
+	accent     uint32
+}{
+	{"LyricEmojiEnabled", "Emoji", 0xF59E0B},
+	{"LyricSnowEnabled", "飘雪", 0x38BDF8},
+	{"LyricPetalsEnabled", "落樱", 0xFB7185},
+	{"LyricStarsEnabled", "星芒", 0xEAB308},
 }
 
 func (a *App) lyricLayers60(t *tokens60, x, y, w float32) lyricLayers60 {
 	var layers lyricLayers60
 	m, live := &a.musicStage, a.Connected
-	cell := (w - 18) / 4
+	const pad float32 = 3
+	innerW := w - pad*2
+	cell := (innerW - 18) / 4
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(chipH60+pad*2),
+		s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)),
+	).IgnoreInput(true)
 	for i, opt := range lyricLayerOptions60 {
 		i, opt := i, opt
 		nativeOn := a.leafBool(opt.key, false)
@@ -35,28 +45,26 @@ func (a *App) lyricLayers60(t *tokens60, x, y, w float32) lyricLayers60 {
 			}
 		}
 		layers[i] = on
-		kind := ButtonKindInset
-		if on {
-			kind = ButtonKindChipOn
-		}
-		Button60(t, "layer-"+opt.key, x+float32(i)*(cell+6), y, cell, 30, opt.title, "", kind, true, func() {
-			if live != a.Connected {
-				return
-			}
-			if live {
-				m.liveLayers[i] = !on
-				m.liveLayersBase[i] = on
-				m.liveLayersAt[i] = ui.Current().Now()
-				a.pushNative(opt.key, !on)
-			} else {
-				m.layers[i] = !on
-			}
-			if (a.Page == PageHome || a.Page == PageIsland60) && !on {
-				m.plain, m.userPaused, m.playing = false, false, true
-				m.start, m.elapsed = time.Time{}, stageDuration60/2-220*time.Millisecond
-			}
-			a.requestRebuild()
-		}).AccessSelected(on)
+		trayPill60(t, "layer-"+opt.key, opt.title, opt.title,
+			x+pad+float32(i)*(cell+6), y+pad, cell, chipH60,
+			on, true, opt.accent, true, func() {
+				if live != a.Connected {
+					return
+				}
+				if live {
+					m.liveLayers[i] = !on
+					m.liveLayersBase[i] = on
+					m.liveLayersAt[i] = ui.Current().Now()
+					a.pushNative(opt.key, !on)
+				} else {
+					m.layers[i] = !on
+				}
+				if (a.Page == PageHome || a.Page == PageIsland60) && !on {
+					m.plain, m.userPaused, m.playing = false, false, true
+					m.start, m.elapsed = time.Time{}, stageDuration60/2-220*time.Millisecond
+				}
+				a.requestRebuild()
+			})
 	}
 	return layers
 }

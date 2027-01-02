@@ -37,30 +37,36 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 	return nextY
 }
 
-// tabItem60 is an underline tab; the bar sits on the hairline its caller draws.
+// tabItem60 渲染现代悬浮胶囊分段标签，替代陈旧底划线风格，让全站页签呈现统一原生质感。
 func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
 	item := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Style(
-		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer))
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.97)), poseOnlySnappy,
+	)
 	hovered := ui.NewSignal(false)
 	item.OnHover(func(in bool) { hovered.Set(in) })
 	item.OnClick(wrapClick(click))
 	item.Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h-10), s.Radius(themes.RadiusControl60),
+		pill := ui.Box().Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h-6), s.Radius(themes.RadiusControl60),
 			s.Background(func() s.Color {
-				if hovered.Get() && !selected {
+				if selected {
+					return activeFill60(t)
+				}
+				if hovered.Get() {
 					return hoverFill60(t)
 				}
 				return s.Transparent
-			})).IgnoreInput(true)
+			}),
+		).IgnoreInput(true)
+		if selected && t.highContrast {
+			pill.Style(s.BorderWidth(1), s.BorderColor(Col(t.blue)))
+		}
 		weight, ink := 400, t.secondary
 		if selected {
 			weight, ink = 600, t.blue
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(10), s.Top(h-2), s.Width(w-20),
-				s.Height(2), s.Radius(1), s.Background(Col(t.blue)),
-			).IgnoreInput(true)
 		}
-		centered60(text, 0, 0, w, h-4, 13, ink, weight).IgnoreInput(true)
+		centered60(text, 0, 0, w, h, 13, ink, weight).IgnoreInput(true)
 	})
 }
 

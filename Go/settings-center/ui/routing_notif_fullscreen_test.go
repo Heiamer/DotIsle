@@ -64,33 +64,6 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 			t.Fatalf("disabled calendar extension should fall back to PageIsland60, got %d", a.Page)
 		}
 	})
-
-	t.Run("Legacy shell routes focus calendar and settings", func(t *testing.T) {
-		a := newTestApp(t)
-		a.Shell60 = false
-		a.Page = PageHome
-
-		a.State["pendingPage"] = "focus"
-		a.State["pendingRequestId"] = float64(11)
-		a.applyPendingPage()
-		if a.Page != PageFocus {
-			t.Fatalf("pendingPage=focus under legacy shell: got page %d, want PageFocus (%d)", a.Page, PageFocus)
-		}
-
-		a.State["pendingPage"] = "calendar"
-		a.State["pendingRequestId"] = float64(12)
-		a.applyPendingPage()
-		if a.Page != PagePlugins {
-			t.Fatalf("pendingPage=calendar under legacy shell: got page %d, want PagePlugins (%d)", a.Page, PagePlugins)
-		}
-
-		a.State["pendingPage"] = "settings"
-		a.State["pendingRequestId"] = float64(13)
-		a.applyPendingPage()
-		if a.Page != PageSettings {
-			t.Fatalf("pendingPage=settings under legacy shell: got page %d, want PageSettings (%d)", a.Page, PageSettings)
-		}
-	})
 }
 
 func TestNotificationSwitchKeyContract(t *testing.T) {

@@ -1,33 +1,23 @@
-// DotIsle 1.0 control-center shell (B-E). The 6.0 shell is a persistent
-// sidebar plus a compact inline header; every page below it is production UI
-// driven by the live island snapshot. The legacy 5.x shell in root.go remains
-// selectable for regression tests.
+// 控制中心主界面、语义令牌与通用控件，由灵动岛实时快照驱动。
 package ui
 
 import (
+	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	crychicbtn "github.com/ELY-Open-Source/CrychicUI/button"
 	crychicchoice "github.com/ELY-Open-Source/CrychicUI/choice"
-	crychicfb "github.com/ELY-Open-Source/CrychicUI/feedback"
 	crychicket "github.com/ELY-Open-Source/CrychicUI/kit"
 	crychicmotion "github.com/ELY-Open-Source/CrychicUI/motion"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-)
-
-const (
-	sidebarW60     float32 = 220
-	contentX60     float32 = sidebarW60 + 24
-	contentTop60   float32 = 72
-	contentEnd60   float32 = 24
-	sidebarItemH60 float32 = 40
-	sidebarPitch60 float32 = 44
 )
 
 // tokens60 从 themes.Tokens60 派生 COUI 17 (ColorOS 17) 控制中心所需的全部语义与中性色令牌。
@@ -100,6 +90,35 @@ func syncSchemeFromTokens60(s *themes.Scheme, t *tokens60) {
 
 var view60PanicCount atomic.Int64
 
+func (a *App) loadCenterLayout() {
+	if a.layoutLoaded {
+		return
+	}
+	a.layoutLoaded = true
+	layout, err := prefs.LoadCenterLayout(filepath.Join(a.Data, "center-layout.json"))
+	if err == nil && layout.OverviewCards == nil && a.Data != "" {
+		legacyPath := filepath.Join(a.Data, "center-overview.json")
+		if _, statErr := os.Stat(legacyPath); statErr == nil {
+			if previous, loadErr := prefs.LoadOverview(legacyPath); loadErr == nil {
+				layout.OverviewCards = make([]string, 0, len(previous.Cards))
+				for _, key := range previous.Cards {
+					switch key {
+					case "widget:calendar":
+						key = "calendar"
+					case "widget:screenTime":
+						key = "usage"
+					}
+					layout.OverviewCards = append(layout.OverviewCards, key)
+				}
+			}
+		}
+	}
+	a.layout = layout
+	if err != nil {
+		a.pushToast("布局读取失败：" + err.Error())
+	}
+}
+
 func (a *App) view60() {
 	c := ui.Current()
 	defer func() {
@@ -108,9 +127,6 @@ func (a *App) view60() {
 			logPanic(r)
 		}
 	}()
-	if a.extensionEnabled(PageWidgets) {
-		a.loadOverview()
-	}
 	a.loadCenterLayout()
 	// 真实桌面窗口遵循点屿自身的动画设置（突破 Windows「最佳性能」关闭系统动画时 MyGo 默认降级为 MotionReduced 的限制）；
 	// 单元测试（a.Win == nil）保持由 ui.Tester 显式注入的 Preferences 控制。
@@ -205,7 +221,7 @@ type navItem60 struct {
 
 func (a *App) navSelected60(page int) bool {
 	if page == PageSettings {
-		return a.Page == PageSettings
+		return a.Page == PageSettings && settingLeaf(a.SettingsTab) != tabFeedback60
 	}
 	if page == PageFocus60 {
 		return a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos
@@ -413,10 +429,6 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	})
 }
 
-func (a *App) pageBody60(w float32, page int) float32 {
-	return a.pageBody60WithTop(w, page, 0)
-}
-
 // pageMaxW60 caps pages made of forms and lists, whose rows get hard to follow
 // when stretched. Boards and galleries (0) use the whole width.
 func pageMaxW60(page int) float32 {
@@ -524,12 +536,20 @@ func card60(t *tokens60, x, y, w, h, radius float32) *ui.Element {
 			px, py := r.X+lx, r.Y+ly
 			p.Clip(r, radius, func() {
 				accent := p.Theme().Accent
-				const rings = 10
-				reach := p.Theme().Space(22)
-				for i := range rings {
-					var disc ui.Path
-					p.FillPath(disc.Circle(px, py, reach*(1-float32(i)/rings)), accent.Alpha(0.22/rings))
+				reach := p.Theme().Space(26)
+				peak := float32(0.055)
+				if t.dark {
+					peak = 0.085
 				}
+				p.FillRadialGradient(
+					ui.Rect{X: px - reach, Y: py - reach, W: reach * 2, H: reach * 2},
+					ui.RadialGradient{Stops: []ui.GradientStop{
+						{At: 0, Color: accent.Alpha(peak)},
+						{At: 0.52, Color: accent.Alpha(peak * 0.32)},
+						{At: 1, Color: style.Transparent},
+					}},
+					0,
+				)
 			})
 		})
 	}
@@ -799,8 +819,22 @@ func toggleThumbColor60(t *tokens60, on bool) uint32 {
 	return 0xFFFFFF
 }
 
+// routeTag60 返回当前页面与子页签的完整路由签名，供分段控件与开关隔离状态，避免跨页签键碰撞。
+func (a *App) routeTag60() string {
+	if a == nil {
+		return "0"
+	}
+	searching := 0
+	if strings.TrimSpace(a.topSearchQuery20) != "" {
+		searching = 1
+	}
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d",
+		a.Page, a.SettingsTab, a.islandBaseTab, a.islandAdvSubTab,
+		a.quotaSubPage60, a.shelfTab60, a.widgetModeTab, searching)
+}
+
 // toggle60 使用 CrychicUI choice.Toggle 原生开关（36×20 物理弹簧轨道 + 16×16 拇指），
-// 同时保留跨重建物理弹簧定位、高对比度边框与完整无障碍语义。
+// 同时保留跨重建稳定键值、高对比度边框与完整无障碍语义。
 func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	sig := ui.NewSignal(on)
 	btn := crychicchoice.Toggle(" ", sig).Role(ui.RoleButton).Label("开关").Style(
@@ -808,6 +842,12 @@ func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 		style.Radius(10), style.Overflow(style.Clip), style.Gap(0), style.Cursor(style.CursorPointer),
 		style.Pressed(style.Scale(0.95)), poseOnlySnappy,
 	)
+	if currentBuildApp != nil {
+		st := currentBuildApp.signals()
+		route := currentBuildApp.routeTag60()
+		seq := st.nextBuildSeq("tgl:" + route)
+		btn.Key(fmt.Sprintf("tgl60-%s-%d", route, seq))
+	}
 	if t.highContrast {
 		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 	}
@@ -822,6 +862,12 @@ func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 
 // segmented60 is a grey track with one raised thumb that slides to the choice.
 func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
+	segmentedKeyed60(t, "", labels, x, y, w, h, selected, onSelect)
+}
+
+// segmentedKeyed60 为分段滑块分配按完整页面路由与出现序号隔离的稳定键，
+// 不再依赖随时变动的 y 坐标，且将滑块位置严格钳制在轨道范围内，根治跨页/碰撞导致的选择滑块乱飞。
+func segmentedKeyed60(t *tokens60, explicitKey string, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
 	if len(labels) == 0 {
 		return
 	}
@@ -832,16 +878,34 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 	if t.dark && !t.highContrast {
 		trackFill = t.canvas
 	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), hairline60(t)).IgnoreInput(true)
+	route := "0"
+	var segKey string
+	if currentBuildApp != nil {
+		route = currentBuildApp.routeTag60()
+		st := currentBuildApp.signals()
+		if explicitKey != "" {
+			seq := st.nextBuildSeq("seg-id:" + route + ":" + explicitKey)
+			if seq == 0 {
+				segKey = fmt.Sprintf("seg60-%s-id-%s", route, explicitKey)
+			} else {
+				segKey = fmt.Sprintf("seg60-%s-id-%s-%d", route, explicitKey, seq)
+			}
+		} else {
+			joined := strings.Join(labels, "|")
+			seq := st.nextBuildSeq("seg-lbl:" + route + ":" + joined)
+			segKey = fmt.Sprintf("seg60-%s-%s-%d", route, joined, seq)
+		}
+	} else if explicitKey != "" {
+		segKey = "seg60-id-" + explicitKey
+	} else {
+		segKey = fmt.Sprintf("seg60-%s-%d-%d", strings.Join(labels, "|"), int(math.Round(float64(x))), int(math.Round(float64(y))))
+	}
+	ui.Box().Key(segKey+"-track").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), hairline60(t)).IgnoreInput(true)
 	pitch := (w - 4) / float32(len(labels))
 	if selected >= 0 && selected < len(labels) {
-		pageTag := 0
-		if currentBuildApp != nil {
-			pageTag = currentBuildApp.Page
-		}
-		segKey := fmt.Sprintf("seg60-%d-%s-%d", pageTag, strings.Join(labels, "|"), int(math.Round(float64(y))))
 		position := namedSpringValue(segKey, float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		thumb := ui.Box().Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+2), style.X(position*pitch), style.Width(pitch), style.Height(h-4), style.Radius(innerR),
+		position = clampF32(position, 0, float32(len(labels)-1))
+		thumb := ui.Box().Key(segKey+"-thumb").Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+2), style.X(position*pitch), style.Width(pitch), style.Height(h-4), style.Radius(innerR),
 			style.Background(Col(t.controlSelected))).IgnoreInput(true)
 		if t.highContrast {
 			thumb.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
@@ -851,7 +915,7 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 	}
 	for i, label := range labels {
 		i, label := i, label
-		btn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+2+float32(i)*pitch), style.Top(y+2), style.Width(pitch), style.Height(h-4),
+		btn := ui.ButtonBase().Key(fmt.Sprintf("%s-opt-%d", segKey, i)).Style(style.Position(style.Absolute), style.Left(x+2+float32(i)*pitch), style.Top(y+2), style.Width(pitch), style.Height(h-4),
 			style.Radius(innerR), style.Cursor(style.CursorPointer)).Label(label).AccessSelected(i == selected)
 		if onSelect != nil {
 			btn.OnClick(wrapClick(func() {
@@ -895,17 +959,6 @@ func chip60(t *tokens60, text string, x, y, w, h float32, color uint32, fill boo
 
 func rule60(t *tokens60, x, y, w float32) {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(1), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
-}
-
-func progressBar60(t *tokens60, x, y, w, h float32, fraction float64, color uint32, track uint32) {
-	if h < 4 {
-		h = 4
-	}
-	fraction = clampF64(fraction, 0, 1)
-	crychicfb.ProgressBar("进度", fraction).Style(
-		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
-		style.Radius(h/2), style.Background(Col(track)),
-	).IgnoreInput(true)
 }
 
 // ring60 用单段连续三次贝塞尔圆弧路径（圆头）绘制进度环，满足 6.0 连续单段弧约束。

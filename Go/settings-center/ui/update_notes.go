@@ -86,8 +86,8 @@ func (a *App) notesReceiptPath() string { return filepath.Join(a.Data, "center-r
 
 func (a *App) considerInstalledNotes() {
 	if !a.centerVisible || !a.Connected || a.updateNotes != nil || a.releaseVersion() == "" ||
-		a.updateReviewLoading || a.signaturePending || !a.signatureStart.IsZero() || a.paletteOpen || a.navigationOpen || a.overview.manage ||
-		a.cityPrompt != nil || a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.overviewEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil {
+		a.updateReviewLoading || a.signaturePending || !a.signatureStart.IsZero() || a.paletteOpen ||
+		a.cityPrompt != nil || a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil {
 		return
 	}
 	version := a.releaseVersion()
@@ -142,7 +142,6 @@ func (a *App) confirmUpdateDownload() {
 func (a *App) updateNotesView(w, h float32) {
 	notes := a.updateNotes
 	p := &a.Palette
-	s := &p.Scheme
 	dw, dh := min(w-48, float32(580)), min(h-56, float32(482))
 	// Buttons and native dismissals run after this view has been built.
 	// A stale callback must not acknowledge a newer dialog.
@@ -174,23 +173,30 @@ func (a *App) updateNotesView(w, h float32) {
 			meta += "  ·  " + notes.source
 		}
 	}
+	t := theme60(p)
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		backdrop.Style(style.Background(AlphaCol(0, .36)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .40)))
 		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label(title)
-		overlayStyle(&panel, p)
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			Label(title, 28, 24, 22, s.OnSurface, true, dw-100)
-			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
-			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, dismiss)
+			iconTile60(&t, "download", 24, 18, 36, t.blue)
+			heading60(title, 70, 17, 17, t.text, dw-130)
+			label60(meta, 70, 40, 12, t.secondary, 400, dw-130)
+			if !a.updateDownloading {
+				shellIconButton60(&t, "update-notes-close", "关闭更新内容", "close", dw-48, 18, 32, dismiss)
+			}
+			rule60(&t, 0, 68, dw)
 			if notes.scroll == nil {
 				notes.scroll = ui.NewScrollState()
 			}
 			notesScrollSt := notes.scroll
-			notesScroller := ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
-				TrackScroll(notesScrollSt).Label("更新内容")
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(24), style.Top(82), style.Width(dw-48), style.Height(dh-154),
+				style.Radius(12), style.Background(Col(t.inset)), style.BorderWidth(1), hairline60(&t),
+			).IgnoreInput(true)
+			notesScroller := ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(
+				style.Position(style.Absolute), style.Left(36), style.Top(94), style.Width(dw-72), style.Height(dh-178),
+			).TrackScroll(notesScrollSt).Label("更新内容")
 			if a.Win != nil {
 				attachSmoothWheel(&notesScroller, notesScrollSt, 2.2)
 			}
@@ -199,25 +205,23 @@ func (a *App) updateNotesView(w, h float32) {
 				if len(paragraphs) == 0 {
 					paragraphs = []string{"这个版本没有提供更新说明。"}
 				}
-				ui.Box().Style(style.Width(dw-72), style.Gap(10)).Children(func() {
-					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				ui.Box().Style(style.Width(dw-84), style.Gap(10)).Children(func() {
 					for _, text := range paragraphs {
-						// TODO(mygo 1.0): .Font(textFamily(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Text(text).Style(style.Width(dw-72), style.Font(textFamily(text)), style.FontSize(14), style.FixedLineHeight(23), style.TextColor(Col(s.OnSurface)))
+						ui.Text(text).Style(style.Width(dw-84), style.Font(textFamily(text)), style.FontSize(13.5), style.FixedLineHeight(22), style.TextColor(Col(t.text)))
 					}
 				})
 			})
+			rule60(&t, 0, dh-60, dw)
 			if notes.channel == "" {
-				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, dismiss)
+				Button60(&t, "已读更新内容", dw-120, dh-46, 96, 34, "知道了", "", ButtonKindPrimary, true, dismiss).Label("已读更新内容")
 				return
 			}
-			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, dismiss)
+			Button60(&t, "稍后更新", dw-236, dh-46, 86, 34, "稍后", "", ButtonKindSecondary, !a.updateDownloading, dismiss).Label("稍后更新")
 			label := "确认下载"
 			if a.updateDownloading {
 				label = "正在启动…"
 			}
-			Button(p, "确认下载更新", dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
+			Button60(&t, "确认下载更新", dw-140, dh-46, 116, 34, label, "", ButtonKindPrimary, !a.updateDownloading && a.Connected, a.confirmUpdateDownload).Label("确认下载更新")
 		})
 	})
 }

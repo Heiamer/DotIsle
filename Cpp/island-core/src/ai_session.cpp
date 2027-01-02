@@ -3443,7 +3443,8 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
         return;
     }
 
-    if (validation.route != http_security::HookRoute::Hook) {
+    if (validation.route != http_security::HookRoute::Hook &&
+        validation.route != http_security::HookRoute::Quota) {
         sendHttpAndClose(404, "Not Found", "{\"error\":\"not_found\"}");
         return;
     }
@@ -3460,6 +3461,31 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     }
 
     const std::string_view body(reqBuf.data() + headerEnd + 4, parsedHead.contentLength);
+    if (validation.route == http_security::HookRoute::Quota) {
+        if (body.empty()) {
+            sendHttpAndClose(400, "Bad Request", "{\"ok\":false,\"error\":\"empty_quota_payload\"}");
+            return;
+        }
+        std::function<size_t(std::string_view, int64_t)> handler;
+        {
+            std::lock_guard lock(mutex_);
+            handler = quotaIngestHandler_;
+        }
+        if (!handler) {
+            sendHttpAndClose(503, "Service Unavailable", "{\"ok\":false,\"error\":\"quota_handler_unavailable\"}");
+            return;
+        }
+        const size_t ingested = handler(body, currentUnixSec());
+        if (ingested == 0) {
+            sendHttpAndClose(400, "Bad Request", "{\"ok\":false,\"ingested\":0,\"error\":\"invalid_quota_payload\"}");
+            return;
+        }
+        std::ostringstream reply;
+        reply << "{\"ok\":true,\"ingested\":" << ingested << "}";
+        sendHttpAndClose(200, "OK", reply.str());
+        return;
+    }
+
     if (body.empty()) {
         sendHttpAndClose(200, "OK", "{}");
         return;

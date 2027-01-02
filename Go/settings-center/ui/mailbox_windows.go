@@ -7,16 +7,6 @@ import (
 	"strings"
 )
 
-func (a *App) mailPluginRow(x, y, w float32) float32 {
-	const height = 102
-	p, s := &a.Palette, &a.Palette.Scheme
-	appleWidgetSurface(p, overviewRect{"", x, y, w, height})
-	Label("邮箱", x+22, y+16, 18, s.OnSurface, true, w-160)
-	Label("管理多个邮箱 · 验证码可在灵动岛复制", x+22, y+52, 12, s.OnSurfaceVariant, false, w-168)
-	Button(p, "打开邮箱", x+w-131, y+29, 108, 38, "打开邮箱", "", true, true, func() { a.mailOpen = true; a.Refresh() })
-	return y + height + 12
-}
-
 const mailDialogWidth, mailDialogHeight float32 = 620, 489
 
 func (a *App) mailDialog() {

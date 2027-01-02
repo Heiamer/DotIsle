@@ -142,7 +142,7 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
 
 struct ActivityLayout {
     static constexpr float width = 404.f, height = 168.f;
-    static constexpr float quotaWidth = 480.f, quotaHeight = 248.f;
+    static constexpr float quotaWidth = 560.f, quotaHeight = 160.f;
     static constexpr float widthFor(Card card) { return card == Card::quota ? quotaWidth : width; }
     static constexpr float heightFor(Card card) { return card == Card::quota ? quotaHeight : height; }
     static float fitScale(float w, float h, Card card = Card::clock) {
@@ -221,6 +221,10 @@ struct ActivityLayout {
         return {{{Control::primary, circle(0)}, {Control::auxiliary, circle(1)}, {Control::settings, circle(2)}}};
     }
 
+    static std::array<Box, 2> quotaHeaderButtons(float w) {
+        return {{{w - 196.f, 14.f, 64.f, 26.f}, {w - 126.f, 14.f, 76.f, 26.f}}};
+    }
+
     static std::array<Box, 2> quotaButtons(float w, float h) {
         const auto left = surface_layout::action(w,2,0);
         const auto right = surface_layout::action(w,2,1);
@@ -259,7 +263,7 @@ struct ActivityLayout {
         }
         if (card == Card::quota || card == Card::calendar) {
             if (closeBox(w).contains(xpos, ypos)) return Control::close;
-            auto btns = quotaButtons(w, h);
+            auto btns = (card == Card::quota) ? quotaHeaderButtons(w) : quotaButtons(w, h);
             if (btns[0].contains(xpos, ypos)) return Control::primary;
             if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
             return Control::surface;
@@ -300,6 +304,7 @@ enum class WorkbenchAction {
     previous,
     play,
     next,
+    like,
     seek,
     edit,
     add,
@@ -343,15 +348,19 @@ struct WorkbenchTarget {
 // 工作台只在这一处定义几何，绘制、原生输入框与宿主命中共用面板 DIP 坐标。
 struct WorkbenchLayout {
     static constexpr float width = 560.f, bodyHeight = 156.f, height = 196.f;
+    static constexpr float musicBodyHeight = 192.f, musicHeight = 232.f;
     static constexpr float homeWidth = 804.f, homeBodyHeight = 116.f, homeHeight = 148.f;
     static constexpr float widthFor(WorkbenchPage page) noexcept {
         return page == WorkbenchPage::home ? homeWidth : width;
     }
+    static constexpr float displayWidthFor(WorkbenchPage page) noexcept {
+        return page == WorkbenchPage::home ? 1160.f : (page == WorkbenchPage::music ? 720.f : 760.f);
+    }
     static constexpr float heightFor(WorkbenchPage page) noexcept {
-        return page == WorkbenchPage::home ? homeHeight : height;
+        return page == WorkbenchPage::home ? homeHeight : (page == WorkbenchPage::music ? musicHeight : height);
     }
     static constexpr float bodyHeightFor(WorkbenchPage page) noexcept {
-        return page == WorkbenchPage::home ? homeBodyHeight : bodyHeight;
+        return page == WorkbenchPage::home ? homeBodyHeight : (page == WorkbenchPage::music ? musicBodyHeight : bodyHeight);
     }
     static constexpr float entryExtent = 34.f;
     static constexpr unsigned visibleRows = 3;
@@ -662,19 +671,26 @@ struct WorkbenchLayout {
             }
         }
         if (hasMusic && (music || (home && lead(view, live) != WorkbenchLead::todos))) {
-            result.push_back({WorkbenchAction::previous, -1,
-                              home ? shifted(homeMusicButton(1), playerShift(resolvedView)) : previousButton});
-            result.push_back({WorkbenchAction::play, -1,
-                              home ? shifted(homeMusicButton(2), playerShift(resolvedView)) : playButton});
-            result.push_back({WorkbenchAction::next, -1,
-                              home ? shifted(homeMusicButton(3), playerShift(resolvedView)) : nextButton});
-            if (!home)
-                result.push_back({WorkbenchAction::volume, -1, volumeButton});
-            if (!home && live->canChangeShuffle)
-                result.push_back({WorkbenchAction::shuffle, -1, home ? homeMusicButton(0) : shuffleButton});
-            if (live->canSeek && std::isfinite(live->duration) && live->duration > 0.)
-                result.push_back(
-                    {WorkbenchAction::seek, -1, home ? shifted(homeSeek(), playerShift(resolvedView)) : seekTrack});
+            if (music) {
+                // 与复用自非常驻旗舰双栏音乐展开卡（560×192 Split）的热区 1:1 像素对齐
+                const auto btnBox = [](float cx, float cy, float sz) noexcept {
+                    return Box{cx - sz * .5f, cy - sz * .5f, sz, sz};
+                };
+                constexpr float leftEdge = 34.f, rightEdge = 246.f, step = (rightEdge - leftEdge) / 4.f, row = 152.f;
+                result.push_back({WorkbenchAction::like, -1, btnBox(leftEdge, row, 40.f)});
+                result.push_back({WorkbenchAction::previous, -1, btnBox(leftEdge + step, row, 44.f)});
+                result.push_back({WorkbenchAction::play, -1, btnBox(leftEdge + step * 2.f, row, 48.f)});
+                result.push_back({WorkbenchAction::next, -1, btnBox(leftEdge + step * 3.f, row, 44.f)});
+                result.push_back({WorkbenchAction::volume, -1, btnBox(rightEdge, row, 40.f)});
+                if (live->canSeek && std::isfinite(live->duration) && live->duration > 0.)
+                    result.push_back({WorkbenchAction::seek, -1, {60.f, 99.f, 158.f, 20.f}});
+            } else {
+                result.push_back({WorkbenchAction::previous, -1, shifted(homeMusicButton(1), playerShift(resolvedView))});
+                result.push_back({WorkbenchAction::play, -1, shifted(homeMusicButton(2), playerShift(resolvedView))});
+                result.push_back({WorkbenchAction::next, -1, shifted(homeMusicButton(3), playerShift(resolvedView))});
+                if (live->canSeek && std::isfinite(live->duration) && live->duration > 0.)
+                    result.push_back({WorkbenchAction::seek, -1, shifted(homeSeek(), playerShift(resolvedView))});
+            }
         }
         if (view.page == WorkbenchPage::quota) {
             const unsigned count = static_cast<unsigned>(std::min<size_t>(snapshot.quotaRows.size(), 4u));

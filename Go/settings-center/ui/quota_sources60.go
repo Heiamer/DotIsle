@@ -19,6 +19,9 @@ var quotaTools60 = [...]struct{ id, name, hook string }{
 	{"codex", "Codex", ""},
 	{"claude", "Claude Code", "claude"},
 	{"cursor", "Cursor", "cursor"},
+	{"gemini", "Gemini CLI", "gemini"},
+	{"copilot", "GitHub Copilot", ""},
+	{"local-bridge", "本机聚合服务", ""},
 }
 
 func (a *App) quotaSourcesView60(t *tokens60, state, settings map[string]any, x, y, w float32) float32 {
@@ -83,7 +86,9 @@ func (a *App) quotaLocalTools60(t *tokens60, state, settings map[string]any, x, 
 		on := settings["enabled"] == true && settings[tool.LocalSettingKey] == true
 		info, _ := detected[tool.ID].(map[string]any)
 		detail, ink := "没有找到，请先安装并登录", t.secondary
-		if info["installed"] == true {
+		if tool.ID == "local-bridge" {
+			detail = "自动拉取本机环回接口（默认 127.0.0.1:6736/v1/limits），并支持 POST 127.0.0.1:19876/quota 推送"
+		} else if info["installed"] == true {
 			detail = "已安装，打开右侧开关即可读取"
 		}
 		if on {
